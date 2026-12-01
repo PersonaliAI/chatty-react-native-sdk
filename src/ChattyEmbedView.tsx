@@ -18,10 +18,141 @@ import type { WebViewMessageEvent } from "react-native-webview";
 import type { ShouldStartLoadRequest } from "react-native-webview/lib/WebViewTypes";
 import NetInfo from "@react-native-community/netinfo";
 
-import { ChattyClient, ChattyTheme } from "./api";
+import { buildUrl, ChattyClient, ChattyTheme, DEFAULT_BASE_URL } from "./api";
 import { CHATTY_DESIGN_TOKENS, chattyNormalizeWidgetStyle } from "./designTokens";
 
 export const chattyDefaultEmbedBaseUrl = "https://chatty.personaliai.com";
+
+export interface ParsedUrlParts {
+  scheme: string;
+  host: string;
+  port: string;
+  origin: string;
+}
+
+function isLoopbackHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "10.0.2.2" || h === "[::1]" || h === "::1";
+}
+
+/**
+ * Hermes-safe URL parser that extracts scheme, host, port, and normalized origin
+ * without relying on `new URL(...).origin` (which throws or returns empty/null
+ * on some React Native Hermes builds).
+ */
+export function parseUrlParts(rawUrl: string | null | undefined): ParsedUrlParts | null {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/.exec(trimmed);
+  if (!schemeMatch) return null;
+  const scheme = `${schemeMatch[1].toLowerCase()}:`;
+  const rest = schemeMatch[2];
+
+  if (!rest.startsWith("//")) {
+    return { scheme, host: "", port: "", origin: "" };
+  }
+
+  const afterSlashes = rest.slice(2);
+  const authorityEnd = afterSlashes.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? afterSlashes : afterSlashes.slice(0, authorityEnd);
+  if (!authority) return null;
+
+  // Reject userinfo (`user:pass@host`) to prevent origin-spoofing attacks.
+  if (authority.includes("@")) return null;
+
+  let host = "";
+  let port = "";
+  if (authority.startsWith("[")) {
+    const closeIdx = authority.indexOf("]");
+    if (closeIdx === -1) return null;
+    host = authority.slice(0, closeIdx + 1).toLowerCase();
+    const portPart = authority.slice(closeIdx + 1);
+    if (portPart.startsWith(":")) {
+      port = portPart.slice(1);
+    } else if (portPart.length > 0) {
+      return null;
+    }
+  } else {
+    const colonIdx = authority.lastIndexOf(":");
+    if (colonIdx !== -1) {
+      host = authority.slice(0, colonIdx).toLowerCase();
+      port = authority.slice(colonIdx + 1);
+    } else {
+      host = authority.toLowerCase();
+    }
+  }
+
+  if (!host || /\s/.test(host)) return null;
+  if (port && !/^\d+$/.test(port)) return null;
+
+  const normalizedPort =
+    (scheme === "https:" && port === "443") || (scheme === "http:" && port === "80") ? "" : port;
+  const origin = `${scheme}//${host}${normalizedPort ? `:${normalizedPort}` : ""}`;
+  return { scheme, host, port: normalizedPort, origin };
+}
+
+/**
+ * Returns true only when `rawUrl` parses as a valid URL matching `expectedOrigin`
+ * over `https:` (or `http:` strictly for local loopback development hosts).
+ */
+export function isTrustedEmbedOrigin(
+  rawUrl: string | null | undefined,
+  expectedOrigin: string
+): boolean {
+  if (!rawUrl || !expectedOrigin) return false;
+  const parsed = parseUrlParts(rawUrl);
+  const expected = parseUrlParts(expectedOrigin);
+  if (!parsed || !expected || !parsed.origin || !expected.origin) return false;
+  if (parsed.origin !== expected.origin) return false;
+  if (parsed.scheme === "https:") return true;
+  if (parsed.scheme === "http:" && isLoopbackHost(parsed.host)) return true;
+  return false;
+}
+
+/**
+ * Fail-closed navigation policy for `ChattyEmbedView`'s WebView.
+ *
+ * - Returns `true` (allow inside WebView) ONLY for the trusted embed origin.
+ * - Opens external `https:`, `http:`, `mailto:`, `tel:`, `sms:` links externally
+ *   and returns `false` so the WebView itself never navigates away.
+ * - Fails CLOSED (`false`) for malformed URLs, unknown/dangerous schemes
+ *   (`file:`, `javascript:`, `content:`, `intent:`, `data:`, `blob:`), and any error.
+ */
+export function evaluateEmbedNavigation(
+  rawUrl: string | null | undefined,
+  expectedOrigin: string,
+  openExternal: (url: string) => void = (url) => {
+    Linking.openURL(url).catch(() => {});
+  }
+): boolean {
+  try {
+    if (!rawUrl || typeof rawUrl !== "string") return false;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return false;
+
+    if (isTrustedEmbedOrigin(trimmed, expectedOrigin)) {
+      return true;
+    }
+
+    const parsed = parseUrlParts(trimmed);
+    if (!parsed) return false;
+
+    if (parsed.scheme === "mailto:" || parsed.scheme === "tel:" || parsed.scheme === "sms:") {
+      openExternal(trimmed);
+      return false;
+    }
+    if ((parsed.scheme === "https:" || parsed.scheme === "http:") && parsed.host.length > 0) {
+      openExternal(trimmed);
+      return false;
+    }
+    // Fail closed for file:, javascript:, data:, content:, intent:, blob:, about:, etc.
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The exact bridge protocol EmbedClient.tsx speaks to its `window.parent`
@@ -68,7 +199,7 @@ export const BRIDGE_SHIM_JS = `
   window.__chattyDeliver = function(json) {
     try {
       var data = JSON.parse(json);
-      window.dispatchEvent(new MessageEvent('message', { data: data, source: fakeParent }));
+      window.dispatchEvent(new MessageEvent('message', { data: data, origin: window.location.origin, source: fakeParent }));
     } catch (e) {}
   };
   // Suppress raw browser window.alert() calls (e.g. "Browser push notifications
@@ -109,6 +240,8 @@ export interface ChattyEmbedViewProps {
   voiceOnly?: boolean;
   /** Overrides the embed page's own host (defaults to the production site). */
   baseUrl?: string;
+  /** Optional override for the widget API host used to fetch pre-paint loading theme tokens. */
+  apiBaseUrl?: string;
   /** Called once the embed page has finished loading and is interactive (chatty:ready). */
   onReady?: () => void;
   /** Called on every new assistant/agent reply (chatty:message) — e.g. to bump an unread badge. */
@@ -149,16 +282,15 @@ function OfflineView({ onRetry, bg, fg }: { onRetry: () => void; bg: string; fg:
 
 /**
  * Loads the bot's own web widget page (the exact code chatty.personaliai.com
- * serves at /embed/[botId]) inside a WebView — guaranteed pixel-for-pixel and
- * feature-for-feature parity with the web widget, since it IS the web widget,
- * not a native reimplementation of it. Trades native scroll/animation feel
- * for zero parity drift; see ChattyChatView for the native-components version.
+ * serves at /embed/[botId]) inside a hardened WebView — guaranteed pixel-for-pixel
+ * and feature-for-feature parity with the web widget.
  */
 export function ChattyEmbedView(props: ChattyEmbedViewProps) {
   const {
     botId,
     voiceOnly = false,
     baseUrl = chattyDefaultEmbedBaseUrl,
+    apiBaseUrl,
     onReady,
     onMessage,
     onClose,
@@ -168,17 +300,26 @@ export function ChattyEmbedView(props: ChattyEmbedViewProps) {
     topInset,
     bottomInset,
   } = props;
+
   const embedUrl = useMemo(() => {
-    const base = `${baseUrl.replace(/\/$/, "")}/embed/${botId}`;
-    const params = new URLSearchParams();
-    params.set("platform", "react-native");
-    params.set("safeArea", "true");
-    if (voiceOnly) params.set("voice", "only");
-    params.set("topInset", String(typeof topInset === "number" ? Math.round(topInset) : 0));
-    if (typeof bottomInset === "number") params.set("bottomInset", String(Math.round(bottomInset)));
-    return `${base}?${params.toString()}`;
+    const params: Record<string, string | undefined> = {
+      platform: "react-native",
+      safeArea: "true",
+      voice: voiceOnly ? "only" : undefined,
+      topInset: String(typeof topInset === "number" ? Math.round(topInset) : 0),
+      bottomInset: typeof bottomInset === "number" ? String(Math.round(bottomInset)) : undefined,
+    };
+    return buildUrl(baseUrl, `/embed/${encodeURIComponent(botId)}`, params);
   }, [baseUrl, botId, voiceOnly, topInset, bottomInset]);
-  const embedOrigin = useMemo(() => new URL(embedUrl).origin, [embedUrl]);
+
+  const embedOrigin = useMemo(() => parseUrlParts(embedUrl)?.origin ?? "", [embedUrl]);
+
+  const resolvedApiBaseUrl = useMemo(
+    () =>
+      apiBaseUrl ??
+      (baseUrl !== chattyDefaultEmbedBaseUrl ? baseUrl : DEFAULT_BASE_URL),
+    [apiBaseUrl, baseUrl]
+  );
 
   const webviewRef = useRef<WebView>(null);
   const [pageReady, setPageReady] = useState(false);
@@ -186,7 +327,7 @@ export function ChattyEmbedView(props: ChattyEmbedViewProps) {
   const [isOnline, setIsOnline] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
   const [notifGranted, setNotifGranted] = useState(
-    !(Platform.OS === "android" && Platform.Version >= 33),
+    !(Platform.OS === "android" && Platform.Version >= 33)
   );
   const [theme, setTheme] = useState<ChattyTheme | null>(null);
 
@@ -194,12 +335,16 @@ export function ChattyEmbedView(props: ChattyEmbedViewProps) {
   // white flash before the page paints — the page itself owns all real theming.
   useEffect(() => {
     let cancelled = false;
-    new ChattyClient({ botId })
+    new ChattyClient({ botId, baseUrl: resolvedApiBaseUrl })
       .getTheme()
-      .then((t) => { if (!cancelled) setTheme(t); })
+      .then((t) => {
+        if (!cancelled) setTheme(t);
+      })
       .catch(() => {});
-    return () => { cancelled = true; };
-  }, [botId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [botId, resolvedApiBaseUrl]);
   const t = CHATTY_DESIGN_TOKENS[chattyNormalizeWidgetStyle(theme?.widget_style)];
 
   useEffect(() => {
@@ -246,13 +391,19 @@ export function ChattyEmbedView(props: ChattyEmbedViewProps) {
 
   const handleWebViewMessage = useCallback(
     (event: WebViewMessageEvent) => {
+      // Fail closed: reject bridge messages whose source URL does not match our embed origin.
+      const sourceUrl = event.nativeEvent?.url;
+      if (!isTrustedEmbedOrigin(sourceUrl, embedOrigin)) {
+        return;
+      }
+
       let msg: OutboundBridgeMessage | null = null;
       try {
         msg = JSON.parse(event.nativeEvent.data);
       } catch {
         return;
       }
-      if (!msg) return;
+      if (!msg || typeof msg !== "object") return;
       switch (msg.type) {
         case "chatty:ready":
           setPageReady(true);
@@ -305,28 +456,20 @@ export function ChattyEmbedView(props: ChattyEmbedViewProps) {
           break;
       }
     },
-    [onReady, onMessage, onClose, onRequestNotificationPermission, onMicPermissionNeeded, onLocationPermissionNeeded],
+    [
+      embedOrigin,
+      onReady,
+      onMessage,
+      onClose,
+      onRequestNotificationPermission,
+      onMicPermissionNeeded,
+      onLocationPermissionNeeded,
+    ]
   );
 
   const handleShouldStartLoad = useCallback(
-    (request: ShouldStartLoadRequest) => {
-      try {
-        const url = new URL(request.url);
-        if (url.origin === embedOrigin) return true;
-        if (["mailto:", "tel:", "sms:"].includes(url.protocol)) {
-          Linking.openURL(request.url).catch(() => {});
-          return false;
-        }
-        if (url.protocol === "http:" || url.protocol === "https:") {
-          Linking.openURL(request.url).catch(() => {});
-          return false;
-        }
-        return true;
-      } catch {
-        return true;
-      }
-    },
-    [embedOrigin],
+    (request: ShouldStartLoadRequest) => evaluateEmbedNavigation(request.url, embedOrigin),
+    [embedOrigin]
   );
 
   const retry = useCallback(() => {
@@ -367,7 +510,7 @@ export function ChattyEmbedView(props: ChattyEmbedViewProps) {
         allowsBackForwardNavigationGestures={false}
         setSupportMultipleWindows={false}
         geolocationEnabled
-        allowFileAccess
+        allowFileAccess={false}
         mediaPlaybackRequiresUserAction={false}
         allowsInlineMediaPlayback
         mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"

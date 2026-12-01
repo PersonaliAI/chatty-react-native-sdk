@@ -2,6 +2,7 @@
 module.exports = {
   preset: "ts-jest",
   testEnvironment: "node",
+  maxWorkers: 2,
   roots: ["<rootDir>/src"],
   testMatch: ["**/__tests__/**/*.test.ts"],
   setupFiles: ["<rootDir>/jest.setup.js"],
@@ -10,7 +11,7 @@ module.exports = {
       "ts-jest",
       {
         tsconfig: {
-          jsx: "react-jsx",
+          jsx: "react",
         },
       },
     ],

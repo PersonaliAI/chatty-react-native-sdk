@@ -5,6 +5,12 @@ export interface ChattyMathSpan {
 }
 export declare const MATH_PLACEHOLDER_PREFIX = "ChattyMathSpanZ";
 /**
+ * Validates that a markdown link URL uses an explicitly allowlisted scheme
+ * (`https:`, `http:`, `mailto:`). Rejects `javascript:`, `data:`, `file:`,
+ * `intent:`, `vbscript:`, protocol-relative URLs, and malformed strings.
+ */
+export declare function isAllowedMarkdownUrl(raw: string | null | undefined): boolean;
+/**
  * Extracts LaTeX math expressions ($inline$ and $$block$$) and replaces them
  * with alphanumeric placeholders to protect them from markdown parsing collisions
  * (e.g. subscripts `_`, superscripts `^`, backslashes, or asterisks).
@@ -36,6 +42,12 @@ export interface ChattyMarkdownProps {
     color?: string;
     fontSize?: number;
     style?: any;
+    /** Optional handler invoked when the user taps Copy on a fenced code block
+     * (e.g. wire to `expo-clipboard` or `@react-native-clipboard/clipboard`). */
+    onCopyCode?: (code: string) => void;
+    /** Optional handler invoked when the user taps a link with an allowlisted scheme
+     * (`https:`, `http:`, `mailto:`). Defaults to `Linking.openURL`. */
+    onLinkPress?: (url: string) => void;
 }
-export declare function ChattyMarkdown({ text, color, fontSize, style, }: ChattyMarkdownProps): React.JSX.Element;
+export declare function ChattyMarkdown({ text, color, fontSize, style, onCopyCode, onLinkPress, }: ChattyMarkdownProps): React.JSX.Element;
 export {};

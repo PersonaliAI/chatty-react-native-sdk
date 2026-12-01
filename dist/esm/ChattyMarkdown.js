@@ -1,9 +1,36 @@
 import React, { useMemo } from "react";
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Linking, Platform, Clipboard, } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Linking, Platform, } from "react-native";
 export const MATH_PLACEHOLDER_PREFIX = "ChattyMathSpanZ";
 const BLOCK_MATH_REGEX = /\$\$([\s\S]+?)\$\$/g;
 const INLINE_MATH_REGEX = /(?<!\$)\$(?!\$)([^$\n]+?)(?<!\$)\$(?!\$)/g;
 const MATH_PLACEHOLDER_REGEX = new RegExp(`${MATH_PLACEHOLDER_PREFIX}(\\d+)Z`);
+const ALLOWED_LINK_SCHEMES = new Set(["https:", "http:", "mailto:"]);
+/**
+ * Validates that a markdown link URL uses an explicitly allowlisted scheme
+ * (`https:`, `http:`, `mailto:`). Rejects `javascript:`, `data:`, `file:`,
+ * `intent:`, `vbscript:`, protocol-relative URLs, and malformed strings.
+ */
+export function isAllowedMarkdownUrl(raw) {
+    if (!raw)
+        return false;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("//"))
+        return false;
+    // Strip ASCII control characters & whitespace check before extracting scheme
+    if (/[\u0000-\u001f\u007f]/.test(trimmed))
+        return false;
+    const match = /^([a-zA-Z][a-zA-Z0-9+.-]*:)(.+)$/.exec(trimmed);
+    if (!match)
+        return false;
+    const scheme = match[1].toLowerCase();
+    if (!ALLOWED_LINK_SCHEMES.has(scheme))
+        return false;
+    if (scheme === "https:" || scheme === "http:") {
+        return /^https?:\/\/[^/\s]+/i.test(trimmed);
+    }
+    // mailto: requires a non-empty recipient after the colon
+    return match[2].trim().length > 0;
+}
 /**
  * Extracts LaTeX math expressions ($inline$ and $$block$$) and replaces them
  * with alphanumeric placeholders to protect them from markdown parsing collisions
@@ -96,7 +123,7 @@ export function formatLatexForDisplay(latex) {
     // Subscripts with braces: x_{1} -> x₁
     const subMap = {
         "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
-        "5": "₅", "6": "₆", "7": "₇", "8": "⁸", "9": "₉",
+        "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
         "+": "₊", "-": "₋", "=": "₌", "a": "ₐ", "e": "ₑ",
         "o": "ₒ", "x": "ₓ", "i": "ᵢ", "j": "ⱼ",
     };
@@ -109,25 +136,19 @@ export function formatLatexForDisplay(latex) {
 export function ChattyLatexView({ latex, isBlock, color, fontSize, }) {
     const formatted = useMemo(() => formatLatexForDisplay(latex), [latex]);
     if (isBlock) {
-        return (<View style={styles.blockMathContainer}>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-          <Text style={[
-                styles.blockMathText,
-                { color, fontSize: fontSize * 1.05 },
-                Platform.OS === "ios" ? { fontFamily: "Georgia" } : { fontFamily: "serif" },
-            ]}>
-            {formatted}
-          </Text>
-        </ScrollView>
-      </View>);
+        return (React.createElement(View, { style: styles.blockMathContainer },
+            React.createElement(ScrollView, { horizontal: true, showsHorizontalScrollIndicator: false },
+                React.createElement(Text, { style: [
+                        styles.blockMathText,
+                        { color, fontSize: fontSize * 1.05 },
+                        Platform.OS === "ios" ? { fontFamily: "Georgia" } : { fontFamily: "serif" },
+                    ] }, formatted))));
     }
-    return (<Text style={[
+    return (React.createElement(Text, { style: [
             styles.inlineMathText,
             { color, fontSize },
             Platform.OS === "ios" ? { fontFamily: "Georgia" } : { fontFamily: "serif" },
-        ]}>
-      {formatted}
-    </Text>);
+        ] }, formatted));
 }
 export function parseInlineTokens(raw, mathSpans) {
     const tokens = [];
@@ -184,47 +205,66 @@ export function parseInlineTokens(raw, mathSpans) {
     }
     return tokens;
 }
-function InlineMarkdownRow({ text, mathSpans, color, fontSize, baseStyle, }) {
-    const tokens = useMemo(() => parseInlineTokens(text, mathSpans), [text, mathSpans]);
-    return (<Text style={[{ color, fontSize, lineHeight: fontSize * 1.45 }, baseStyle]}>
-      {tokens.map((token, i) => {
-            switch (token.type) {
-                case "bold":
-                    return (<Text key={i} style={{ fontWeight: "bold" }}>
-                {token.text}
-              </Text>);
-                case "italic":
-                    return (<Text key={i} style={{ fontStyle: "italic" }}>
-                {token.text}
-              </Text>);
-                case "strikethrough":
-                    return (<Text key={i} style={{ textDecorationLine: "line-through" }}>
-                {token.text}
-              </Text>);
-                case "code":
-                    return (<Text key={i} style={{
-                            fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
-                            backgroundColor: "rgba(0,0,0,0.06)",
-                            fontSize: fontSize * 0.9,
-                        }}>
-                {` ${token.text} `}
-              </Text>);
-                case "link":
-                    return (<Text key={i} style={{ color: "#2563EB", textDecorationLine: "underline" }} onPress={() => {
-                            if (token.url)
-                                Linking.openURL(token.url).catch(() => { });
-                        }}>
-                {token.text}
-              </Text>);
-                case "math":
-                    return token.mathSpan ? (<ChattyLatexView key={i} latex={token.mathSpan.latex} isBlock={token.mathSpan.isBlock} color={color} fontSize={fontSize}/>) : (<Text key={i}>{token.text}</Text>);
-                default:
-                    return <Text key={i}>{token.text}</Text>;
-            }
-        })}
-    </Text>);
+function safeCopyToClipboard(code, onCopyCode) {
+    if (onCopyCode) {
+        try {
+            onCopyCode(code);
+        }
+        catch {
+            // never crash the markdown view if consumer callback throws
+        }
+        return;
+    }
+    try {
+        const webClipboard = globalThis.navigator?.clipboard;
+        if (webClipboard && typeof webClipboard.writeText === "function") {
+            void Promise.resolve(webClipboard.writeText(code)).catch(() => { });
+        }
+    }
+    catch {
+        // React Native 0.72+ removed core Clipboard; host apps can wire expo-clipboard
+        // or @react-native-clipboard/clipboard via the `onCopyCode` prop.
+    }
 }
-export function ChattyMarkdown({ text, color = "#111827", fontSize = 13, style, }) {
+function InlineMarkdownRow({ text, mathSpans, color, fontSize, baseStyle, onLinkPress, }) {
+    const tokens = useMemo(() => parseInlineTokens(text, mathSpans), [text, mathSpans]);
+    return (React.createElement(Text, { style: [{ color, fontSize, lineHeight: fontSize * 1.45 }, baseStyle] }, tokens.map((token, i) => {
+        switch (token.type) {
+            case "bold":
+                return (React.createElement(Text, { key: i, style: { fontWeight: "bold" } }, token.text));
+            case "italic":
+                return (React.createElement(Text, { key: i, style: { fontStyle: "italic" } }, token.text));
+            case "strikethrough":
+                return (React.createElement(Text, { key: i, style: { textDecorationLine: "line-through" } }, token.text));
+            case "code":
+                return (React.createElement(Text, { key: i, style: {
+                        fontFamily: Platform.OS === "ios" ? "Menlo" : "monospace",
+                        backgroundColor: "rgba(0,0,0,0.06)",
+                        fontSize: fontSize * 0.9,
+                    } }, ` ${token.text} `));
+            case "link": {
+                const safeUrl = token.url && isAllowedMarkdownUrl(token.url) ? token.url.trim() : null;
+                if (!safeUrl) {
+                    // Blocked scheme (e.g. javascript:, file:, data:): render as inert text.
+                    return React.createElement(Text, { key: i }, token.text);
+                }
+                return (React.createElement(Text, { key: i, style: { color: "#2563EB", textDecorationLine: "underline" }, onPress: () => {
+                        if (onLinkPress) {
+                            onLinkPress(safeUrl);
+                        }
+                        else {
+                            Linking.openURL(safeUrl).catch(() => { });
+                        }
+                    } }, token.text));
+            }
+            case "math":
+                return token.mathSpan ? (React.createElement(ChattyLatexView, { key: i, latex: token.mathSpan.latex, isBlock: token.mathSpan.isBlock, color: color, fontSize: fontSize })) : (React.createElement(Text, { key: i }, token.text));
+            default:
+                return React.createElement(Text, { key: i }, token.text);
+        }
+    })));
+}
+export function ChattyMarkdown({ text, color = "#111827", fontSize = 13, style, onCopyCode, onLinkPress, }) {
     const { text: processedText, spans: mathSpans } = useMemo(() => extractMath(text), [text]);
     const blocks = useMemo(() => {
         const rawLines = processedText.split(/\r?\n/);
@@ -294,14 +334,20 @@ export function ChattyMarkdown({ text, color = "#111827", fontSize = 13, style, 
                         .slice(1, -1)
                         .split("|")
                         .map((c) => c.trim());
-                    const headers = splitRow(trimmed);
+                    const rawHeaders = splitRow(trimmed);
                     i += 2; // skip header and separator
-                    const rows = [];
+                    const rawRows = [];
                     while (i < rawLines.length && rawLines[i].trim().startsWith("|") && rawLines[i].trim().endsWith("|")) {
-                        rows.push(splitRow(rawLines[i].trim()));
+                        rawRows.push(splitRow(rawLines[i].trim()));
                         i++;
                     }
-                    result.push({ type: "table", headers, rows });
+                    const maxCols = Math.max(rawHeaders.length, ...rawRows.map((r) => r.length));
+                    const pad = (cells) => cells.length >= maxCols ? cells : [...cells, ...Array(maxCols - cells.length).fill("")];
+                    result.push({
+                        type: "table",
+                        headers: pad(rawHeaders),
+                        rows: rawRows.map(pad),
+                    });
                     continue;
                 }
             }
@@ -335,85 +381,60 @@ export function ChattyMarkdown({ text, color = "#111827", fontSize = 13, style, 
         }
         return result;
     }, [processedText, mathSpans]);
-    return (<View style={[styles.container, style]}>
-      {blocks.map((block, idx) => {
-            switch (block.type) {
-                case "blockMath":
-                    return (<ChattyLatexView key={idx} latex={block.latex} isBlock color={color} fontSize={fontSize}/>);
-                case "heading": {
-                    const scale = block.level === 1
-                        ? 1.4
-                        : block.level === 2
-                            ? 1.3
-                            : block.level === 3
-                                ? 1.15
-                                : 1.05;
-                    return (<View key={idx} style={styles.blockSpacing}>
-                <InlineMarkdownRow text={block.text} mathSpans={mathSpans} color={color} fontSize={fontSize * scale} baseStyle={{ fontWeight: "bold" }}/>
-              </View>);
-                }
-                case "code":
-                    return (<View key={idx} style={styles.codeBlock}>
-                <View style={styles.codeHeader}>
-                  <Text style={styles.codeLang}>{block.lang || "code"}</Text>
-                  <TouchableOpacity onPress={() => Clipboard.setString(block.code)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-                    <Text style={styles.copyText}>Copy</Text>
-                  </TouchableOpacity>
-                </View>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.codeBody}>
-                  <Text style={[
-                            styles.codeContent,
-                            { fontSize: fontSize * 0.9 },
-                            Platform.OS === "ios" ? { fontFamily: "Menlo" } : { fontFamily: "monospace" },
-                        ]}>
-                    {block.code}
-                  </Text>
-                </ScrollView>
-              </View>);
-                case "table":
-                    return (<View key={idx} style={styles.tableContainer}>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  <View>
-                    <View style={[styles.tableRow, styles.tableHeaderRow]}>
-                      {block.headers.map((h, hIdx) => (<View key={hIdx} style={styles.tableCell}>
-                          <InlineMarkdownRow text={h} mathSpans={mathSpans} color={color} fontSize={fontSize * 0.95} baseStyle={{ fontWeight: "bold" }}/>
-                        </View>))}
-                    </View>
-                    {block.rows.map((row, rIdx) => (<View key={rIdx} style={styles.tableRow}>
-                        {row.map((cell, cIdx) => (<View key={cIdx} style={styles.tableCell}>
-                            <InlineMarkdownRow text={cell} mathSpans={mathSpans} color={color} fontSize={fontSize * 0.95}/>
-                          </View>))}
-                      </View>))}
-                  </View>
-                </ScrollView>
-              </View>);
-                case "blockquote":
-                    return (<View key={idx} style={[styles.blockquote, { borderLeftColor: color }]}>
-                {block.lines.map((l, lIdx) => (<InlineMarkdownRow key={lIdx} text={l} mathSpans={mathSpans} color={color} fontSize={fontSize} baseStyle={{ opacity: 0.85 }}/>))}
-              </View>);
-                case "list":
-                    return (<View key={idx} style={styles.blockSpacing}>
-                {block.items.map((item, itemIdx) => {
-                            const marker = block.ordered ? `${block.start + itemIdx}.` : "•";
-                            return (<View key={itemIdx} style={styles.listItemRow}>
-                      <Text style={[styles.listMarker, { color, fontSize }]}>{marker}</Text>
-                      <View style={styles.listItemContent}>
-                        <InlineMarkdownRow text={item} mathSpans={mathSpans} color={color} fontSize={fontSize}/>
-                      </View>
-                    </View>);
-                        })}
-              </View>);
-                case "hr":
-                    return <View key={idx} style={[styles.hr, { backgroundColor: "rgba(0,0,0,0.12)" }]}/>;
-                case "paragraph":
-                    return (<View key={idx} style={styles.blockSpacing}>
-                <InlineMarkdownRow text={block.text} mathSpans={mathSpans} color={color} fontSize={fontSize}/>
-              </View>);
-                default:
-                    return null;
+    return (React.createElement(View, { style: [styles.container, style] }, blocks.map((block, idx) => {
+        switch (block.type) {
+            case "blockMath":
+                return (React.createElement(ChattyLatexView, { key: idx, latex: block.latex, isBlock: true, color: color, fontSize: fontSize }));
+            case "heading": {
+                const scale = block.level === 1
+                    ? 1.4
+                    : block.level === 2
+                        ? 1.3
+                        : block.level === 3
+                            ? 1.15
+                            : 1.05;
+                return (React.createElement(View, { key: idx, style: styles.blockSpacing },
+                    React.createElement(InlineMarkdownRow, { text: block.text, mathSpans: mathSpans, color: color, fontSize: fontSize * scale, baseStyle: { fontWeight: "bold" }, onLinkPress: onLinkPress })));
             }
-        })}
-    </View>);
+            case "code":
+                return (React.createElement(View, { key: idx, style: styles.codeBlock },
+                    React.createElement(View, { style: styles.codeHeader },
+                        React.createElement(Text, { style: styles.codeLang }, block.lang || "code"),
+                        React.createElement(TouchableOpacity, { testID: "chatty-code-copy", onPress: () => safeCopyToClipboard(block.code, onCopyCode), hitSlop: { top: 8, bottom: 8, left: 8, right: 8 } },
+                            React.createElement(Text, { style: styles.copyText }, "Copy"))),
+                    React.createElement(ScrollView, { horizontal: true, showsHorizontalScrollIndicator: false, style: styles.codeBody },
+                        React.createElement(Text, { style: [
+                                styles.codeContent,
+                                { fontSize: fontSize * 0.9 },
+                                Platform.OS === "ios" ? { fontFamily: "Menlo" } : { fontFamily: "monospace" },
+                            ] }, block.code))));
+            case "table":
+                return (React.createElement(View, { key: idx, style: styles.tableContainer },
+                    React.createElement(ScrollView, { horizontal: true, showsHorizontalScrollIndicator: false },
+                        React.createElement(View, null,
+                            React.createElement(View, { style: [styles.tableRow, styles.tableHeaderRow] }, block.headers.map((h, hIdx) => (React.createElement(View, { key: hIdx, style: styles.tableCell },
+                                React.createElement(InlineMarkdownRow, { text: h, mathSpans: mathSpans, color: color, fontSize: fontSize * 0.95, baseStyle: { fontWeight: "bold" }, onLinkPress: onLinkPress }))))),
+                            block.rows.map((row, rIdx) => (React.createElement(View, { key: rIdx, style: styles.tableRow }, row.map((cell, cIdx) => (React.createElement(View, { key: cIdx, style: styles.tableCell },
+                                React.createElement(InlineMarkdownRow, { text: cell, mathSpans: mathSpans, color: color, fontSize: fontSize * 0.95, onLinkPress: onLinkPress })))))))))));
+            case "blockquote":
+                return (React.createElement(View, { key: idx, style: [styles.blockquote, { borderLeftColor: color }] }, block.lines.map((l, lIdx) => (React.createElement(InlineMarkdownRow, { key: lIdx, text: l, mathSpans: mathSpans, color: color, fontSize: fontSize, baseStyle: { opacity: 0.85 }, onLinkPress: onLinkPress })))));
+            case "list":
+                return (React.createElement(View, { key: idx, style: styles.blockSpacing }, block.items.map((item, itemIdx) => {
+                    const marker = block.ordered ? `${block.start + itemIdx}.` : "•";
+                    return (React.createElement(View, { key: itemIdx, style: styles.listItemRow },
+                        React.createElement(Text, { style: [styles.listMarker, { color, fontSize }] }, marker),
+                        React.createElement(View, { style: styles.listItemContent },
+                            React.createElement(InlineMarkdownRow, { text: item, mathSpans: mathSpans, color: color, fontSize: fontSize, onLinkPress: onLinkPress }))));
+                })));
+            case "hr":
+                return React.createElement(View, { key: idx, style: [styles.hr, { backgroundColor: "rgba(0,0,0,0.12)" }] });
+            case "paragraph":
+                return (React.createElement(View, { key: idx, style: styles.blockSpacing },
+                    React.createElement(InlineMarkdownRow, { text: block.text, mathSpans: mathSpans, color: color, fontSize: fontSize, onLinkPress: onLinkPress })));
+            default:
+                return null;
+        }
+    })));
 }
 const styles = StyleSheet.create({
     container: {

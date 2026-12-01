@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { View, Text, TextInput, TouchableOpacity, FlatList, StyleSheet } from "react-native";
-import { CHATTY_EMOJI_CATEGORIES, CHATTY_EMOJI_DATA } from "./chattyEmojiData";
+import { CHATTY_EMOJI_CATEGORIES, CHATTY_EMOJI_DATA } from "./chattyEmojiData.js";
 const CATEGORY_GLYPH = {
     "Smileys & Emotion": "😀",
     "People & Body": "🙌",
@@ -35,22 +35,15 @@ export function ChattyEmojiPicker({ onPick }) {
         }
         return CHATTY_EMOJI_DATA.filter((e) => e.category === category);
     }, [query, category, isSearching]);
-    return (<View style={styles.container}>
-      <View style={styles.searchRow}>
-        <Text style={styles.searchIcon}>🔍</Text>
-        <TextInput value={query} onChangeText={setQuery} placeholder="Search emoji…" placeholderTextColor="#9ca3af" style={styles.searchInput} autoCapitalize="none" autoCorrect={false}/>
-      </View>
-
-      {!isSearching && (<View style={styles.categoryRow}>
-          <FlatList horizontal showsHorizontalScrollIndicator={false} data={CHATTY_EMOJI_CATEGORIES} keyExtractor={(c) => c} renderItem={({ item }) => (<TouchableOpacity onPress={() => setCategory(item)} style={[styles.categoryTab, item === category && styles.categoryTabActive]}>
-                <Text style={{ fontSize: 15 }}>{CATEGORY_GLYPH[item] ?? "•"}</Text>
-              </TouchableOpacity>)} contentContainerStyle={{ paddingHorizontal: 4 }}/>
-        </View>)}
-
-      <FlatList key="emoji-grid-8col" data={visible} keyExtractor={(e, i) => `${e.emoji}-${i}`} numColumns={8} renderItem={({ item }) => (<TouchableOpacity style={styles.cell} onPress={() => onPick(item.emoji)}>
-            <Text style={{ fontSize: 18 }}>{item.emoji}</Text>
-          </TouchableOpacity>)} style={styles.grid} contentContainerStyle={{ padding: 4 }} initialNumToRender={64} windowSize={5}/>
-    </View>);
+    return (React.createElement(View, { style: styles.container },
+        React.createElement(View, { style: styles.searchRow },
+            React.createElement(Text, { style: styles.searchIcon }, "\uD83D\uDD0D"),
+            React.createElement(TextInput, { value: query, onChangeText: setQuery, placeholder: "Search emoji\u2026", placeholderTextColor: "#9ca3af", style: styles.searchInput, autoCapitalize: "none", autoCorrect: false })),
+        !isSearching && (React.createElement(View, { style: styles.categoryRow },
+            React.createElement(FlatList, { horizontal: true, showsHorizontalScrollIndicator: false, data: CHATTY_EMOJI_CATEGORIES, keyExtractor: (c) => c, renderItem: ({ item }) => (React.createElement(TouchableOpacity, { onPress: () => setCategory(item), style: [styles.categoryTab, item === category && styles.categoryTabActive] },
+                    React.createElement(Text, { style: { fontSize: 15 } }, CATEGORY_GLYPH[item] ?? "•"))), contentContainerStyle: { paddingHorizontal: 4 } }))),
+        React.createElement(FlatList, { key: "emoji-grid-8col", data: visible, keyExtractor: (e, i) => `${e.emoji}-${i}`, numColumns: 8, renderItem: ({ item }) => (React.createElement(TouchableOpacity, { style: styles.cell, onPress: () => onPick(item.emoji) },
+                React.createElement(Text, { style: { fontSize: 18 } }, item.emoji))), style: styles.grid, contentContainerStyle: { padding: 4 }, initialNumToRender: 64, windowSize: 5 })));
 }
 const styles = StyleSheet.create({
     container: {

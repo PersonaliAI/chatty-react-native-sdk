@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { TouchableOpacity, Text, Image, StyleSheet, Modal, SafeAreaView, View, Platform } from "react-native";
 import { avatarGlyph } from "./ChattyChatView";
-import { ChattyEmbedView, ChattyEmbedViewProps } from "./ChattyEmbedView";
-import { ChattyClient, ChattyTheme } from "./api";
+import { ChattyEmbedView, ChattyEmbedViewProps, chattyDefaultEmbedBaseUrl } from "./ChattyEmbedView";
+import { ChattyClient, ChattyTheme, DEFAULT_BASE_URL } from "./api";
 import { CHATTY_DESIGN_TOKENS, chattyNormalizeWidgetStyle, chattyLauncherRadii } from "./designTokens";
 
 export interface ChattyLauncherProps extends ChattyEmbedViewProps {
   /** "left" | "right", defaults to "right". */
   position?: "left" | "right";
+  /** Optional solid hex color override for the launcher button (always wins over dashboard theme). */
+  color?: string;
 }
 
 const FALLBACK_DESIGN = "minimal";
@@ -16,12 +18,10 @@ const FALLBACK_DESIGN = "minimal";
  * Floating launcher button + full-screen modal chat panel (the actual web
  * widget page, loaded via ChattyEmbedView — see that file for why). 60x60
  * (widget.js's actual size), color/shadow follow the selected design's own
- * LAUNCHER_STYLES entry — NOT always the same as the user-bubble color (e.g.
- * dark-sleek's launcher is dark, not its teal accent; neubrutalism's is
- * black, not pink).
+ * LAUNCHER_STYLES entry unless `color` is explicitly passed.
  */
 export function ChattyLauncher(props: ChattyLauncherProps) {
-  const { position = "right", ...chatProps } = props;
+  const { position = "right", color, ...chatProps } = props;
   const [open, setOpen] = useState(false);
   const [unread, setUnread] = useState(0);
   const [designId, setDesignId] = useState(FALLBACK_DESIGN);
@@ -30,12 +30,18 @@ export function ChattyLauncher(props: ChattyLauncherProps) {
   const [avatarUrl, setAvatarUrl] = useState<string | null | undefined>(undefined);
   const [launcherColorScheme, setLauncherColorScheme] = useState<{ bg?: string; text?: string } | undefined>(undefined);
 
+  const resolvedApiBaseUrl = useMemo(
+    () =>
+      chatProps.apiBaseUrl ??
+      (chatProps.baseUrl && chatProps.baseUrl !== chattyDefaultEmbedBaseUrl
+        ? chatProps.baseUrl
+        : DEFAULT_BASE_URL),
+    [chatProps.apiBaseUrl, chatProps.baseUrl]
+  );
+
   useEffect(() => {
     let cancelled = false;
-    // Note: props.baseUrl here means the embed *page's* host (for
-    // ChattyEmbedView below) — this fetch is only for launcher-button
-    // styling and always hits the default widget API host regardless.
-    new ChattyClient({ botId: props.botId })
+    new ChattyClient({ botId: chatProps.botId, baseUrl: resolvedApiBaseUrl })
       .getTheme()
       .then((t: ChattyTheme) => {
         if (cancelled) return;
@@ -49,15 +55,13 @@ export function ChattyLauncher(props: ChattyLauncherProps) {
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.botId]);
+  }, [chatProps.botId, resolvedApiBaseUrl]);
 
   const baseTokens = CHATTY_DESIGN_TOKENS[designId] ?? CHATTY_DESIGN_TOKENS[FALLBACK_DESIGN];
-  // Dashboard's color_scheme.launcher override, same as standalone.tsx's own
-  // launcherBg/launcherIconOverride handling.
+  // Explicit `color` prop > dashboard color_scheme.launcher override > design token.
   const tokens = {
     ...baseTokens,
-    launcherBg: launcherColorScheme?.bg ?? baseTokens.launcherBg,
+    launcherBg: color ?? launcherColorScheme?.bg ?? baseTokens.launcherBg,
   };
   const launcherIconColor = launcherColorScheme?.text;
   const launcherRadii = chattyLauncherRadii(rawWidgetStyle, 60, position);
@@ -94,9 +98,14 @@ export function ChattyLauncher(props: ChattyLauncherProps) {
         )}
       </TouchableOpacity>
 
-      {/* Close is driven by the page's own header close button, via the
-          chatty:close bridge message — no separate close bar drawn here. */}
-      <Modal visible={open} animationType="slide" presentationStyle={Platform.OS === "ios" ? "pageSheet" : undefined}>
+      {/* Close is driven by the page's own header close button (chatty:close)
+          and Android's hardware back button via onRequestClose. */}
+      <Modal
+        visible={open}
+        animationType="slide"
+        presentationStyle={Platform.OS === "ios" ? "pageSheet" : undefined}
+        onRequestClose={() => setOpen(false)}
+      >
         <SafeAreaView style={styles.modalSafeArea}>
           <ChattyEmbedView
             {...chatProps}
@@ -104,7 +113,10 @@ export function ChattyLauncher(props: ChattyLauncherProps) {
               if (!open) setUnread((u) => u + 1);
               chatProps.onMessage?.();
             }}
-            onClose={() => setOpen(false)}
+            onClose={() => {
+              setOpen(false);
+              chatProps.onClose?.();
+            }}
           />
         </SafeAreaView>
       </Modal>

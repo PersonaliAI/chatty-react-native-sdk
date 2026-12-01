@@ -2,31 +2,18 @@
 
 # Chatty React Native SDK
 
-**Native React Native chat UI for [Chatty](https://github.com/PersonaliAI/chatty) — zero WebView, zero compromise.**
+**Official React Native SDK for [Chatty](https://github.com/PersonaliAI/chatty) AI chatbots — 1:1 Web Widget Parity (`ChattyEmbedView`) & Native React Native UI (`ChattyChatView`).**
 
-Drop a fully native, on-brand support chat into any React Native or Expo app in minutes. Talks
-directly to the same `/api/widget/*` backend as the Chatty web widget, and renders every bubble,
-avatar, and composer with real `View`/`Text`/`FlatList` components — no `WebView`, no JS bridge.
+Drop a fully functional, on-brand support chat or LiveKit voice agent into any React Native or Expo app in minutes. Choose **Script Method** (`ChattyEmbedView`, `ChattyVoiceView`, `ChattyLauncher`) for guaranteed pixel-for-pixel parity with the web widget, or **Native Components** (`ChattyChatView`, `useChattyChat`, `ChattyMarkdown`) for a pure React Native UI talking directly to `/api/widget/*`.
 
 [![CI](https://github.com/PersonaliAI/chatty-react-native-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/PersonaliAI/chatty-react-native-sdk/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@personaliai/react-native.svg)](https://www.npmjs.com/package/@personaliai/react-native)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Expo compatible](https://img.shields.io/badge/Expo-compatible-000020.svg?logo=expo&logoColor=white)](#requirements)
-[![Stars](https://img.shields.io/github/stars/PersonaliAI/chatty-react-native-sdk?style=social)](https://github.com/PersonaliAI/chatty-react-native-sdk/stargazers)
 
-[Install](#install) · [Quick start](#quick-start) · [Design gallery](#design-gallery) · [API reference](#api-reference) · [Example app](#example-app)
+[Install](#install) · [Quick start](#quick-start) · [LiveKit voice](#livekit-voice) · [Design gallery](#design-gallery) · [API reference](#api-reference) · [Example app](#example-app)
 
 </div>
-
-## LiveKit voice
-
-Call `new ChattyClient({ botId }).createVoiceToken(sessionId)` and connect the
-returned `serverUrl`/`participantToken` with the official LiveKit React Native
-client. `ChattyEmbedView` already includes the complete widget voice UI and
-real-time transcript for hosts that prefer zero native LiveKit setup.
-
-For a standalone screen, use `ChattyVoiceView botId={"…"}`; it loads the same
-official LiveKit UI in voice-only mode.
 
 ---
 
@@ -34,28 +21,35 @@ official LiveKit UI in voice-only mode.
 
 | | |
 |---|---|
-| **No WebView, anywhere** | Every bubble, avatar, and the composer are real RN components — no iframe, no JS bridge, no WebView memory/perf overhead. |
-| **Matches your dashboard automatically** | Fetches the bot's theme and renders with the exact colors, corner radii, and launcher shape chosen in the dashboard — no manual styling. |
-| **Three integration shapes** | A floating [`ChattyLauncher`](#chattylauncher), an embedded [`ChattyChatView`](#chattychatview), or the headless [`useChattyChat`](#usechattychat-headless) hook. |
-| **A real composer, not a stub** | Full-Unicode emoji picker (search + categories, ~1,850 emoji) and an animated attach menu (camera, photo, documents, location), built in — each wires up to whatever picker/recorder/location API your app already uses. |
-| **Works with bare RN and Expo** | No native linking required beyond `@react-native-async-storage/async-storage`, which most apps already have. |
+| **Two integration paths** | Use **`ChattyEmbedView` / `ChattyVoiceView` / `ChattyLauncher`** (hardened `react-native-webview` with fail-closed navigation, `allowFileAccess={false}`, origin validation, and offline retry) for 1:1 web widget parity, OR **`ChattyChatView` / `useChattyChat`** for pure native React Native components. |
+| **Hermes-ready SSE streaming** | `ChattyClient.sendMessageStream` speaks the backend SSE wire format (`type: "token" | "done" | "paused" | "error"`) with automatic `ReadableStream` / `XMLHttpRequest.onprogress` / buffered fallback and 120s `AbortController` timeouts. |
+| **Credentialed identity & push** | First-class support for `POST /api/widget/identity` (`X-Chatty-Visitor`), `identify()`, `logout()`, `registerPushToken()`, `submitFeedback()`, and `submitCsat()`. |
+| **Matches your dashboard automatically** | Fetches the bot's theme, per-section `color_scheme` overrides (`header`, `botBubble`, `userBubble`, `inputBar`, `sendBtn`, `launcher`), corner radii, and conversation starters automatically. |
+| **Works with bare RN and Expo** | Ships dual CommonJS + ESM builds with TypeScript declarations and zero native binary dependencies beyond the declared peer dependencies. |
 
 ## Install
 
 ```bash
-npm install @personaliai/react-native @react-native-async-storage/async-storage
+npm install @personaliai/react-native \
+  @react-native-async-storage/async-storage \
+  react-native-webview \
+  @react-native-community/netinfo
 ```
 
-`react` and `react-native` are peer dependencies — install versions matching your app (`react`
-18+, `react-native` 0.72+). Everything else needs nothing beyond
-`@react-native-async-storage/async-storage`.
+Peer dependencies:
+- `react` >= 18
+- `react-native` >= 0.72
+- `@react-native-async-storage/async-storage` >= 1.19
+- `react-native-webview` >= 13.0.0
+- `@react-native-community/netinfo` >= 11.0.0
 
 ## Quick start
 
 Find your bot ID in the Chatty dashboard under **Embed & Integrate → React Native SDK**.
 
-**Floating launcher** *(recommended)* — a bubble that expands into a full-screen modal, the
-native equivalent of the web widget's launcher button:
+### Floating launcher (`ChattyLauncher` — recommended)
+
+A 60x60 floating button that opens a full-screen modal backed by `ChattyEmbedView`:
 
 ```tsx
 import { ChattyLauncher } from "@personaliai/react-native";
@@ -70,7 +64,9 @@ export default function App() {
 }
 ```
 
-**Script Method (WebView Embed — 100% web widget parity)** — loads the exact production widget served at `/embed/{botId}` with pixel-for-pixel visual and feature parity, including client-side voice messages, file attachments, AI search, and CSAT:
+### Script Method (`ChattyEmbedView` — 100% web widget parity)
+
+Loads the exact production widget served at `/embed/{botId}` inside a hardened WebView with offline detection, safe-area forwarding, and contextual permission callbacks:
 
 ```tsx
 import { ChattyEmbedView } from "@personaliai/react-native";
@@ -96,18 +92,34 @@ function SupportScreen() {
 }
 ```
 
-**Native Components Chat** — renders with 100% native React Native components (`FlatList`, `View`, `Text`, `ChattyMarkdown`):
+### Native Components Chat (`ChattyChatView`)
+
+Renders with pure React Native components (`FlatList`, `View`, `Text`, `ChattyMarkdown`), exposing `sendImage`, `identify`, `logout`, and `registerPushToken` both via `ref` (`ChattyChatViewHandle`) and via attach-menu callback helpers:
 
 ```tsx
-import { ChattyChatView } from "@personaliai/react-native";
+import React, { useRef } from "react";
+import { ChattyChatView, ChattyChatViewHandle } from "@personaliai/react-native";
 
 function SupportScreen() {
-  return <ChattyChatView botId="YOUR_BOT_ID" />;
+  const chatRef = useRef<ChattyChatViewHandle>(null);
+
+  return (
+    <ChattyChatView
+      ref={chatRef}
+      botId="YOUR_BOT_ID"
+      onCameraPress={async ({ sendImage }) => {
+        // Wire your image picker and upload via helpers.sendImage(...)
+      }}
+      onCopyCode={(code) => {
+        // Wire to expo-clipboard or @react-native-clipboard/clipboard
+      }}
+    />
+  );
 }
 ```
 
 <details>
-<summary><strong>Headless</strong> — build your own UI</summary>
+<summary><strong>Headless</strong> — build your own UI with <code>useChattyChat</code></summary>
 
 <br>
 
@@ -115,36 +127,75 @@ function SupportScreen() {
 import { useChattyChat } from "@personaliai/react-native";
 
 function CustomChat() {
-  const { messages, sendText, sending, theme } = useChattyChat({ botId: "YOUR_BOT_ID" });
+  const {
+    messages,
+    sendText,
+    sendImage,
+    sending,
+    theme,
+    identify,
+    logout,
+    registerPushToken,
+  } = useChattyChat({ botId: "YOUR_BOT_ID" });
   // render messages and call sendText(text) yourself
 }
 ```
 
 </details>
 
+## LiveKit voice
+
+### Drop-in Voice Agent UI (`ChattyVoiceView`)
+
+```tsx
+import { ChattyVoiceView } from "@personaliai/react-native";
+
+function VoiceSupportScreen() {
+  return (
+    <ChattyVoiceView
+      botId="YOUR_BOT_ID"
+      onMicPermissionNeeded={() => {
+        // Request microphone permission contextually
+      }}
+    />
+  );
+}
+```
+
+### Custom LiveKit Client (`ChattyClient`)
+
+```tsx
+import { ChattyClient } from "@personaliai/react-native";
+
+const client = new ChattyClient({ botId: "YOUR_BOT_ID" });
+const identity = await client.ensureIdentity();
+const voiceToken = await client.createVoiceToken({
+  sessionId: identity.session_id,
+  participantName: "Visitor",
+  visitorTimezone: "America/New_York",
+  roomNonce: "nonce-1",
+  voiceLanguage: "en-US",
+});
+
+// Connect voiceToken.serverUrl and voiceToken.participantToken with @livekit/react-native
+```
+
 ## Design gallery
 
-The SDK ships all 10 Chatty widget designs as color/radius tokens, ported 1:1 from the web
-widget's `globals.css`, so a native screen looks like whatever design is chosen in the dashboard
-rather than one generic look. No configuration required — `ChattyChatView` and `ChattyLauncher`
-fetch the bot's theme and resolve the matching token set automatically, including legacy
-`widget_style` IDs from older presets.
+The SDK ships all 10 Chatty widget designs as color/radius tokens, ported 1:1 from the web widget's `globals.css`:
 
 | Design | Accent |
 |---|---|
-| `minimal` | ![#1c1a15](https://img.shields.io/badge/%20-1c1a15?style=flat-square&color=1c1a15) |
-| `playful` | ![#ff8a5c](https://img.shields.io/badge/%20-ff8a5c?style=flat-square&color=ff8a5c) |
-| `corporate` | ![#1c2e4a](https://img.shields.io/badge/%20-1c2e4a?style=flat-square&color=1c2e4a) |
-| `dark-sleek` | ![#00e5c7](https://img.shields.io/badge/%20-00e5c7?style=flat-square&color=00e5c7) |
-| `gradient-glow` | ![#a855f7](https://img.shields.io/badge/%20-a855f7?style=flat-square&color=a855f7) |
-| `glassmorphism` | ![#8f6ff0](https://img.shields.io/badge/%20-8f6ff0?style=flat-square&color=8f6ff0) |
-| `ecommerce` | ![#0f9d8c](https://img.shields.io/badge/%20-0f9d8c?style=flat-square&color=0f9d8c) |
-| `healthcare-calm` | ![#6f9c7d](https://img.shields.io/badge/%20-6f9c7d?style=flat-square&color=6f9c7d) |
-| `neubrutalism` | ![#ff3d67](https://img.shields.io/badge/%20-ff3d67?style=flat-square&color=ff3d67) |
-| `luxury-editorial` | ![#161412](https://img.shields.io/badge/%20-161412?style=flat-square&color=161412) |
-
-Font pairing (each web design uses a distinct Google Font) is intentionally out of scope for
-this release; color, radius, and header/bubble treatment carry most of a design's identity.
+| `minimal` | `#1c1a15` |
+| `playful` | `#ff8a5c` |
+| `corporate` | `#1c2e4a` |
+| `dark-sleek` | `#00e5c7` |
+| `gradient-glow` | `#a855f7` |
+| `glassmorphism` | `#8f6ff0` |
+| `ecommerce` | `#0f9d8c` |
+| `healthcare-calm` | `#6f9c7d` |
+| `neubrutalism` | `#ff3d67` |
+| `luxury-editorial` | `#161412` |
 
 ## API reference
 
@@ -153,60 +204,64 @@ this release; color, radius, and header/bubble treatment carry most of a design'
 ```tsx
 <ChattyLauncher
   botId={string}
-  baseUrl={string}          // optional, defaults to the production API
-  host={string}             // optional, see Notes
-  position={"left" | "right"}  // optional, defaults to "right"
+  baseUrl={string}                    // optional embed host (defaults to https://chatty.personaliai.com)
+  apiBaseUrl={string}                 // optional widget API host for pre-paint theme lookup
+  position={"left" | "right"}         // optional, defaults to "right"
+  color={string}                      // optional solid hex color override for the button
   onReady={() => void}
-  onMessage={(message) => void}
-  onNotificationBellPress={() => void}
-  enableNotificationBell={boolean}  // optional, defaults to true — see Permissions
+  onMessage={() => void}
+  onClose={() => void}
+  onRequestNotificationPermission={(botName) => void}
+  onMicPermissionNeeded={() => void}
+  onLocationPermissionNeeded={() => void}
 />
 ```
 
-The button color follows the active design's accent automatically — same as web.
-
-### `ChattyChatView`
-
-```tsx
-<ChattyChatView
-  botId={string}
-  baseUrl={string}          // optional, defaults to the production API
-  host={string}             // optional, see Notes
-  onReady={() => void}
-  onMessage={(message) => void}
-  onCameraPress={() => void}          // optional, "Camera" tapped in the attach menu
-  onPhotoLibraryPress={() => void}    // optional, "Photo Library" tapped in the attach menu
-  onDocumentPress={() => void}        // optional, "Documents" tapped in the attach menu
-  onShareLocationPress={() => void}   // optional, "Location" tapped in the attach menu
-  onAttachPress={() => void}          // optional fallback if the four above aren't given
-  onMicPress={() => void}             // optional — mic button only renders when this is set
-  onNotificationBellPress={() => void}  // optional, header notification-bell button — see Notes
-  onClose={() => void}                // optional, renders a header close (✕) button.
-                                       // ChattyLauncher passes this for you.
-  enableNotificationBell={boolean}    // optional, defaults to true — see Permissions
-/>
-```
-
-### `ChattyEmbedView` (Script Method)
-
-The official web widget hosted in a React Native `WebView`. Guaranteed pixel-for-pixel and feature-for-feature parity with the web widget, with automatic permission reflection, alert suppression, and OEM font scale isolation:
+### `ChattyEmbedView` & `ChattyVoiceView`
 
 ```tsx
 <ChattyEmbedView
   botId={string}
   baseUrl={string}                    // optional, defaults to https://chatty.personaliai.com
-  onReady={() => void}                // optional, fired when web widget finishes loading
-  onMessage={() => void}              // optional, fired on every assistant reply
-  onClose={() => void}                // optional, fired when user closes the widget / CSAT
-  onRequestNotificationPermission={(botName) => void}  // optional, fired on notification bell tap
-  onMicPermissionNeeded={() => void}  // optional, fired on mic tap if RECORD_AUDIO not granted
-  onLocationPermissionNeeded={() => void} // optional, fired on location attach if not granted
+  apiBaseUrl={string}                 // optional widget API host override
+  voiceOnly={boolean}                 // optional, true in ChattyVoiceView
+  topInset={number}                   // optional safe-area top inset
+  bottomInset={number}                // optional safe-area bottom inset
+  onReady={() => void}
+  onMessage={() => void}
+  onClose={() => void}
+  onRequestNotificationPermission={(botName) => void}
+  onMicPermissionNeeded={() => void}
+  onLocationPermissionNeeded={() => void}
+/>
+```
+
+### `ChattyChatView`
+
+```tsx
+<ChattyChatView
+  ref={chatRef}                       // ChattyChatViewHandle: sendImage, sendText, clearChat, identify, logout, registerPushToken
+  botId={string}
+  baseUrl={string}                    // optional widget API base URL
+  host={string}                       // optional advisory host
+  hostKey={string}                    // optional session scope key (defaults to "app")
+  storage={ChattyStorage}             // optional custom storage backend (e.g. MMKV)
+  onReady={() => void}
+  onMessage={(message) => void}       // fired once per finished assistant/agent reply
+  onCameraPress={(helpers) => void}
+  onPhotoLibraryPress={(helpers) => void}
+  onDocumentPress={(helpers) => void}
+  onShareLocationPress={(helpers) => void}
+  onAttachPress={(helpers) => void}
+  onMicPress={(helpers) => void}
+  onCopyCode={(code) => void}
+  onNotificationBellPress={() => void}
+  onClose={() => void}
+  enableNotificationBell={boolean}
 />
 ```
 
 ### `ChattyMarkdown`
-
-Real CommonMark + GFM (tables, strikethrough, blockquotes, code blocks with copy) + LaTeX equation support (`$inline$` and `$$block$$`), matching web widget's feature set. Used automatically by `ChattyChatView` and available standalone:
 
 ```tsx
 import { ChattyMarkdown } from "@personaliai/react-native";
@@ -215,135 +270,49 @@ import { ChattyMarkdown } from "@personaliai/react-native";
   text="Solve $$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$ for $x$."
   color="#111827"
   fontSize={13}
+  onCopyCode={(code) => { /* copy via expo-clipboard */ }}
+  onLinkPress={(url) => { /* custom allowlisted link handler */ }}
 />
 ```
-
-> [!NOTE]
-> This SDK renders the composer's emoji picker and attach/mic UI (with layout animation), but it
-> deliberately doesn't bundle a camera, photo-library, document-picker, geolocation, or
-> audio-recording dependency itself — that would mean forcing every consumer (bare RN and Expo
-> alike) to install and link a native module they might not want. Instead, `onCameraPress` /
-> `onPhotoLibraryPress` / `onDocumentPress` / `onShareLocationPress` / `onMicPress` fire when
-> their button is tapped so you can wire up whichever picker/recorder/location API your app
-> already uses (`expo-image-picker` + `expo-av` + `expo-document-picker` + `expo-location`,
-> `react-native-image-picker`, etc.) and then call `sendImage` yourself — for location, matching
-> the web widget's behavior means setting the composer text to a Google Maps link rather than
-> sending a special message type. The header's clear-chat button (↺) is fully built in and needs
-> no wiring — it resets local messages and starts a fresh session.
 
 ### `useChattyChat` (headless)
 
 ```tsx
 const {
-  theme, ready, messages, sending, aiPaused, error,
-  sendText, sendImage, clearChat,
-} = useChattyChat({ botId: string, baseUrl?: string, host?: string });
+  theme, ready, sessionId, visitorToken, messages, sending, aiPaused, error,
+  sendText, sendImage, clearChat, identify, logout, registerPushToken,
+  submitFeedback, submitCsat,
+} = useChattyChat({ botId: "YOUR_BOT_ID", baseUrl?, host?, hostKey?, storage? });
 ```
 
-Everything `ChattyChatView` uses internally — conversation state, polling, and the
-send/sendImage/clearChat actions — with no UI attached, for apps that want to render their own
-layout.
+### `ChattyClient`
 
-### Notes
+- `ensureIdentity(identityToken?, { newConversation? })` / `identify(identityToken)` / `logout()` — manages credentialed `X-Chatty-Visitor` sessions.
+- `getTheme()`, `sendMessageStream(...)`, `sendMessage(...)`, `sendMedia(...)`, `transcribe(...)`, `poll(...)`.
+- `createVoiceToken(options | positionalArgs)`, `resetVoiceSession(sessionId)`, `getVoiceConfig()`.
+- `registerPushToken(params)`, `submitFeedback(sessionId, "up" | "down")`, `submitCsat(sessionId, rating, comment?)`.
 
-<details open>
-<summary><strong id="permissions">Permissions — what this SDK requests, and how to opt out</strong></summary>
+### Permissions ("Reflect, Never Request")
 
-<br>
-
-This SDK strictly adheres to the **"Reflect, Never Request"** contract:
-
-| Feature | Android Permission | iOS Info.plist Key | Callback |
-|---|---|---|---|
-| **Voice Notes (`getUserMedia`)** | `android.permission.RECORD_AUDIO`<br>`android.permission.MODIFY_AUDIO_SETTINGS` | `NSMicrophoneUsageDescription` | `onMicPermissionNeeded` |
-| **Location Share (`geolocation`)** | `android.permission.ACCESS_COARSE_LOCATION`<br>`android.permission.ACCESS_FINE_LOCATION` | `NSLocationWhenInUseUsageDescription` | `onLocationPermissionNeeded` |
-| **Notifications** | `android.permission.POST_NOTIFICATIONS` | N/A (UserNotifications API) | `onRequestNotificationPermission` |
-
-In `ChattyEmbedView`, the SDK checks permissions read-only and reflects the status to the web widget. If a user taps the mic or location attach without permissions, `onMicPermissionNeeded` or `onLocationPermissionNeeded` fires so you can present your own rationale and request the permission. Once granted, returning to the view or subsequent taps immediately succeed.
-
-#### Android Setup (`android/app/src/main/AndroidManifest.xml`)
-```xml
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-</manifest>
-```
-
-#### iOS Setup (`ios/Podfile` / `Info.plist`)
-```xml
-<key>NSMicrophoneUsageDescription</key>
-<string>We need access to your microphone to record voice messages for support.</string>
-<key>NSLocationWhenInUseUsageDescription</key>
-<string>We need your location to share with support.</string>
-<key>NSCameraUsageDescription</key>
-<string>We need access to your camera to attach photos.</string>
-<key>NSPhotoLibraryUsageDescription</key>
-<string>We need access to your photo library to attach photos.</string>
-```
-
-</details>
-
-<details open>
-<summary><strong>Security — <code>bot_id</code> and domain restriction</strong></summary>
-
-<br>
-
-`bot_id` is not a secret — it's extractable from any client, web or mobile. Domain restriction
-(`allowed_domains` in the dashboard) is enforced by the backend as a **rate-limit tier**, not a
-hard reject: verified web traffic gets 30 msgs/60s per bot+IP, everything else (including all
-mobile SDK traffic — there's no way for a native app to obtain a "verified" token the way a
-browser's `Referer` allows) gets throttled to 5 msgs/120s. The `host` prop this SDK sends is
-advisory only and isn't used for access control. If your bot is mobile-primary, leave
-`allowed_domains` empty to get the normal 30/60s tier instead.
-
-</details>
-
-<details>
-<summary><strong>Notification bell — what it does and doesn't do</strong></summary>
-
-<br>
-
-Tapping it requests `POST_NOTIFICATIONS` on Android 13+ (`PermissionsAndroid`, built into RN
-core — no extra dependency) and then calls `onNotificationBellPress`. There's no cross-platform
-JS API for the permission ask on iOS — request it yourself (e.g. via `expo-notifications`)
-before/inside the callback. Either way, that's as far as this SDK goes: actually *delivering* a
-push when a reply arrives while the app is backgrounded needs FCM/APNs wired up at the app level
-(register the device token, send it to your backend, store it against the session/user, call
-FCM/APNs when a message lands for a session that isn't actively polling) — none of that exists
-yet, it's backend work in `chatty-backend`.
-
-</details>
-
-- Lead capture and meeting booking happen conversationally (the assistant decides to ask/act) —
-  there's no separate REST call to trigger them from the SDK.
-- Polling for human-agent takeover messages runs every 4s while the chat is mounted, matching
-  the web widget's behavior.
-- Conversation history is persisted locally (`AsyncStorage`), mirroring the web widget's
-  `localStorage` cache, so a returning user sees their prior messages.
+This SDK never triggers unsolicited OS permission prompts. In `ChattyEmbedView`, it checks permissions read-only and invokes `onMicPermissionNeeded`, `onLocationPermissionNeeded`, or `onRequestNotificationPermission` contextually so your app controls the permission UX.
 
 ## Example app
 
-[`example/`](example) is a minimal, runnable Expo app demonstrating all integration styles side
-by side.
+[`example/`](example) is a minimal, runnable Expo app demonstrating both integration styles side by side:
 
 ```bash
-npm install && npm run build   # build the SDK once
+npm install && npm run build
 cd example
 npm install
 npm start
 ```
 
-Then press `i` / `a` / `w` to try it on iOS Simulator, Android emulator, or web.
-
 ## Requirements
 
 - React 18+, React Native 0.72+ (Expo SDK 49+)
-- `@react-native-async-storage/async-storage` 1.19+
+- `@react-native-async-storage/async-storage` >= 1.19
+- `react-native-webview` >= 13.0.0
+- `@react-native-community/netinfo` >= 11.0.0
 
 ---
 

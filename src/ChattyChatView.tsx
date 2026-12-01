@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -17,6 +17,11 @@ import {
   PermissionsAndroid,
   AppState,
 } from "react-native";
+import {
+  ChattyIdentity,
+  ChattyPushRegistrationParams,
+  ChattyPushRegistrationResponse,
+} from "./api";
 import { ChattyMessage, useChattyChat, UseChattyChatOptions } from "./useChattyChat";
 import { CHATTY_DESIGN_TOKENS, chattyNormalizeWidgetStyle, chattyBubbleRadii, ChattyDesignTokens } from "./designTokens";
 import { ChattyEmojiPicker } from "./ChattyEmojiPicker";
@@ -26,54 +31,53 @@ if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental
   UIManager.setLayoutAnimationEnabledExperimental(true);
 }
 
+/** Helper actions passed to attach-menu and mic callbacks on `ChattyChatView`. */
+export interface ChattyChatViewHelpers {
+  sendImage: (file: { uri: string; name: string; type: string }, caption?: string) => Promise<void>;
+  sendText: (text: string) => Promise<void>;
+  setInputText: (text: string) => void;
+}
+
+/** Imperative ref handle exposed by `ChattyChatView`. */
+export interface ChattyChatViewHandle {
+  sendImage: (file: { uri: string; name: string; type: string }, caption?: string) => Promise<void>;
+  sendText: (text: string) => Promise<void>;
+  clearChat: () => Promise<void>;
+  identify: (identityToken: string) => Promise<ChattyIdentity>;
+  logout: () => Promise<void>;
+  registerPushToken: (
+    params: Omit<ChattyPushRegistrationParams, "sessionId">
+  ) => Promise<ChattyPushRegistrationResponse>;
+}
+
 export interface ChattyChatViewProps extends UseChattyChatOptions {
   /** Called once theme/config has loaded and the chat is ready to use. */
   onReady?: () => void;
-  /** Called after every new assistant/agent message arrives (mirrors `chatty:message`). */
+  /** Called once after each assistant/agent message finishes arriving (mirrors `chatty:message`). */
   onMessage?: (message: ChattyMessage) => void;
   /** Called when the attachment button is pressed and no onCameraPress/onPhotoLibraryPress
    * are given — kept for backward compatibility with earlier SDK versions. */
-  onAttachPress?: () => void;
-  /** Called when "Camera" is tapped in the attach menu. This SDK doesn't bundle a camera
-   * dependency itself — wire this up with expo-image-picker / react-native-image-picker
-   * (or your own) and call `sendImage` with the result. */
-  onCameraPress?: () => void;
+  onAttachPress?: (helpers: ChattyChatViewHelpers) => void;
+  /** Called when "Camera" is tapped in the attach menu. Wire with expo-image-picker /
+   * react-native-image-picker and call `helpers.sendImage(file)` (or via component ref). */
+  onCameraPress?: (helpers: ChattyChatViewHelpers) => void;
   /** Called when "Photo Library" is tapped in the attach menu — same pattern as onCameraPress. */
-  onPhotoLibraryPress?: () => void;
-  /** Called when "Documents" is tapped in the attach menu — same pattern as onCameraPress. This
-   * SDK doesn't bundle a document-picker dependency itself; wire this up with
-   * expo-document-picker / react-native-document-picker (or your own) and call `sendImage`
-   * (from `useChattyChat`) with the result. */
-  onDocumentPress?: () => void;
-  /** Called when "Location" is tapped in the attach menu — same pattern as onCameraPress. This
-   * SDK never requests location permission itself; wire this up with expo-location /
-   * @react-native-community/geolocation (or your own) and, once you have a fix, set the input
-   * text yourself (e.g. via the headless `useChattyChat` hook), matching the web widget's
-   * behavior of dropping a Google Maps link into the composer rather than sending a special
-   * message type. */
-  onShareLocationPress?: () => void;
-  /** Called when the mic button is tapped. This SDK doesn't bundle an audio-recording
-   * dependency itself — wire this up with expo-av (or your own recorder), then call
-   * `ChattyClient.transcribe()` with the recorded file and fill the input with the result. */
-  onMicPress?: () => void;
-  /** Called when the header's notification-bell button is tapped. This SDK never calls
-   * PermissionsAndroid.request (or any permission prompt) itself — it only reflects
-   * POST_NOTIFICATIONS' already-granted state (via PermissionsAndroid.check on Android 13+,
-   * re-checked on app foreground) to decide whether to show the bell at all. Request the
-   * permission yourself (e.g. via expo-notifications, your own native module, or
-   * PermissionsAndroid.request) wherever your app's onboarding flow calls for it — the bell
-   * then appears once granted. Native apps still need their own push infrastructure
-   * (FCM/APNs) to actually *deliver* a notification while backgrounded. */
+  onPhotoLibraryPress?: (helpers: ChattyChatViewHelpers) => void;
+  /** Called when "Documents" is tapped in the attach menu — same pattern as onCameraPress. */
+  onDocumentPress?: (helpers: ChattyChatViewHelpers) => void;
+  /** Called when "Location" is tapped in the attach menu — use `helpers.setInputText(...)` to
+   * insert a Google Maps link into the composer matching the web widget. */
+  onShareLocationPress?: (helpers: ChattyChatViewHelpers) => void;
+  /** Called when the mic button is tapped. Wire with your audio recorder + `ChattyClient.transcribe()`
+   * and populate the composer via `helpers.setInputText(transcript)`. */
+  onMicPress?: (helpers: ChattyChatViewHelpers) => void;
+  /** Called when the user taps Copy on a markdown code block inside assistant messages. */
+  onCopyCode?: (code: string) => void;
+  /** Called when the header's notification-bell button is tapped (only shown once granted). */
   onNotificationBellPress?: () => void;
-  /** Renders a close (✕) button in the header when provided — pass this instead of drawing
-   * your own close bar above ChattyChatView (e.g. in a modal wrapper), so there's one header,
-   * not two stacked ones. ChattyLauncher already does this for you. */
+  /** Renders a close (✕) button in the header when provided. */
   onClose?: () => void;
-  /** Set `false` to force-hide the header's notification-bell button regardless of permission
-   * state. Left at the default `true`, the bell only shows once POST_NOTIFICATIONS is already
-   * granted (checked read-only, never requested by this SDK — see onNotificationBellPress).
-   * Camera/photo/mic aren't listed here because this SDK never requests those permissions
-   * itself either — see onCameraPress/onPhotoLibraryPress/onMicPress above. */
+  /** Set `false` to force-hide the header's notification-bell button regardless of permission state. */
   enableNotificationBell?: boolean;
 }
 
@@ -103,274 +107,382 @@ function sendGlyph(style: string | null | undefined): string {
   }
 }
 
-const EASE_LAYOUT = LayoutAnimation.create(220, LayoutAnimation.Types.easeInEaseOut, LayoutAnimation.Properties.opacity);
+const EASE_LAYOUT = LayoutAnimation.create
+  ? LayoutAnimation.create(220, LayoutAnimation.Types?.easeInEaseOut, LayoutAnimation.Properties?.opacity)
+  : undefined;
 
-export function ChattyChatView(props: ChattyChatViewProps) {
-  const { theme, ready, messages, sending, aiPaused, error, sendText, sendImage, clearChat } = useChattyChat(props);
-  const [input, setInput] = useState("");
-  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [showAttachMenu, setShowAttachMenu] = useState(false);
-  const listRef = useRef<FlatList<ChattyMessage>>(null);
-  const designId = chattyNormalizeWidgetStyle(theme?.widget_style);
-  // Per-section dashboard overrides layered on top of the design's own
-  // palette — mirrors chatty-android-sdk/chatty_flutter's color_scheme merge.
-  const t = useMemo(() => {
-    const base = CHATTY_DESIGN_TOKENS[designId];
-    const cs = theme?.color_scheme;
-    if (!cs) return base;
-    return {
-      ...base,
-      headerBg: cs.header?.bg ?? base.headerBg,
-      headerText: cs.header?.text ?? base.headerText,
-      botBubbleBg: cs.botBubble?.bg ?? base.botBubbleBg,
-      botBubbleText: cs.botBubble?.text ?? base.botBubbleText,
-      userBubbleBg: cs.userBubble?.bg ?? base.userBubbleBg,
-      userBubbleText: cs.userBubble?.text ?? base.userBubbleText,
-      launcherBg: cs.launcher?.bg ?? base.launcherBg,
-    };
-  }, [designId, theme?.color_scheme]);
-  // Every design's send button matches its user-bubble background on web —
-  // reuse that as the "accent" for the send button and loading spinners.
-  const accent = t.userBubbleBg;
-  const lastMessageCount = useRef(0);
+export const ChattyChatView = forwardRef<ChattyChatViewHandle, ChattyChatViewProps>(
+  function ChattyChatView(props, ref) {
+    const {
+      theme,
+      ready,
+      messages,
+      sending,
+      aiPaused,
+      error,
+      sendText,
+      sendImage,
+      clearChat,
+      identify,
+      logout,
+      registerPushToken,
+    } = useChattyChat(props);
+    const [input, setInput] = useState("");
+    const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+    const [showAttachMenu, setShowAttachMenu] = useState(false);
+    const listRef = useRef<FlatList<ChattyMessage>>(null);
+    const designId = chattyNormalizeWidgetStyle(theme?.widget_style);
 
-  useEffect(() => {
-    if (ready) props.onReady?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready]);
-
-  useEffect(() => {
-    if (messages.length > lastMessageCount.current) {
-      const newest = messages[messages.length - 1];
-      if (newest.role !== "user") props.onMessage?.(newest);
-      lastMessageCount.current = messages.length;
-      requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages]);
-
-  const handleSend = () => {
-    const text = input.trim();
-    if (!text || sending) return;
-    setInput("");
-    setShowEmojiPicker(false);
-    setShowAttachMenu(false);
-    void sendText(text);
-  };
-
-  const handleStarter = (starter: string) => {
-    if (sending) return;
-    void sendText(starter);
-  };
-
-  const toggleEmojiPicker = () => {
-    LayoutAnimation.configureNext(EASE_LAYOUT);
-    setShowAttachMenu(false);
-    setShowEmojiPicker((v) => !v);
-  };
-
-  const toggleAttachMenu = () => {
-    LayoutAnimation.configureNext(EASE_LAYOUT);
-    setShowEmojiPicker(false);
-    setShowAttachMenu((v) => !v);
-  };
-
-  // This SDK never calls PermissionsAndroid.request — only .check (read-only) — and hides
-  // the bell entirely until POST_NOTIFICATIONS is granted, the same "reflect, never request"
-  // contract as chatty-android-sdk/chatty_flutter's mic button. POST_NOTIFICATIONS only exists
-  // as a runtime permission on Android 13+ (API 33); older Android and iOS (no built-in RN
-  // permission-check API for notifications) always report granted so the bell just shows.
-  const [notifGranted, setNotifGranted] = useState(
-    !(Platform.OS === "android" && Platform.Version >= 33),
-  );
-  useEffect(() => {
-    if (!(Platform.OS === "android" && Platform.Version >= 33)) return;
-    const check = () => {
-      PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS)
-        .then(setNotifGranted)
-        .catch(() => {});
-    };
-    check();
-    const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") check();
-    });
-    return () => sub.remove();
-  }, []);
-  const handleBellPress = () => {
-    props.onNotificationBellPress?.();
-  };
-
-  if (!ready) {
-    return (
-      <View style={[styles.container, styles.center, { backgroundColor: t.containerBg }]}>
-        <ActivityIndicator color={accent} />
-      </View>
+    useImperativeHandle(
+      ref,
+      () => ({
+        sendImage,
+        sendText,
+        clearChat,
+        identify,
+        logout,
+        registerPushToken,
+      }),
+      [sendImage, sendText, clearChat, identify, logout, registerPushToken]
     );
-  }
 
-  return (
-    <KeyboardAvoidingView
-      style={[styles.container, { backgroundColor: t.containerBg }]}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={Platform.OS === "ios" ? 80 : 0}
-    >
-      <View style={[styles.header, { backgroundColor: t.headerBg }]}>
-        <View style={[styles.headerAvatar, { backgroundColor: withAlpha(t.headerText, 0.08) }]}>
-          {theme?.logo_url ? (
-            <Image source={{ uri: theme.logo_url }} style={styles.headerAvatarImage} />
-          ) : (
-            <Text style={{ fontSize: 20 }}>{avatarGlyph(theme?.avatar_icon)}</Text>
-          )}
+    const helpers = useMemo<ChattyChatViewHelpers>(
+      () => ({
+        sendImage,
+        sendText,
+        setInputText: setInput,
+      }),
+      [sendImage, sendText]
+    );
+
+    // Per-section dashboard overrides layered on top of the design's own
+    // palette — mirrors chatty-android-sdk/chatty_flutter's color_scheme merge.
+    const t = useMemo(() => {
+      const base = CHATTY_DESIGN_TOKENS[designId];
+      const cs = theme?.color_scheme;
+      if (!cs) return base;
+      return {
+        ...base,
+        headerBg: cs.header?.bg ?? base.headerBg,
+        headerText: cs.header?.text ?? base.headerText,
+        botBubbleBg: cs.botBubble?.bg ?? base.botBubbleBg,
+        botBubbleText: cs.botBubble?.text ?? base.botBubbleText,
+        userBubbleBg: cs.userBubble?.bg ?? base.userBubbleBg,
+        userBubbleText: cs.userBubble?.text ?? base.userBubbleText,
+        launcherBg: cs.launcher?.bg ?? base.launcherBg,
+      };
+    }, [designId, theme?.color_scheme]);
+
+    const cs = theme?.color_scheme;
+    const sendBtnColors = cs?.sendBtn ?? cs?.sendButton;
+    const accent = t.userBubbleBg;
+    const sendBtnBg = sendBtnColors?.bg ?? accent;
+    const sendBtnText = sendBtnColors?.text ?? t.userBubbleText;
+    const inputBarBg = cs?.inputBar?.bg ?? t.containerBg;
+    const inputBarText = cs?.inputBar?.text ?? t.botBubbleText;
+    const inputBarIconTint = cs?.inputBar?.icon;
+
+    const notifiedIdsRef = useRef<Set<string>>(new Set());
+    const prevBotIdRef = useRef<string>(props.botId);
+    if (prevBotIdRef.current !== props.botId) {
+      prevBotIdRef.current = props.botId;
+      notifiedIdsRef.current.clear();
+    }
+
+    useEffect(() => {
+      if (ready) props.onReady?.();
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ready]);
+
+    // Fire `onMessage` exactly ONCE per completed assistant/agent message —
+    // never on an empty streaming placeholder or intermediate SSE tokens.
+    useEffect(() => {
+      if (messages.length === 0) return;
+
+      for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i];
+        if (msg.role === "user") continue;
+        if (notifiedIdsRef.current.has(msg.id)) continue;
+
+        const isLastStreamingAssistant =
+          sending && i === messages.length - 1 && msg.role === "assistant";
+        if (isLastStreamingAssistant) continue;
+        if (!msg.text.trim() && !msg.fileUrl) continue;
+
+        notifiedIdsRef.current.add(msg.id);
+        props.onMessage?.(msg);
+      }
+
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [messages, sending]);
+
+    const handleSend = () => {
+      const text = input.trim();
+      if (!text || sending) return;
+      setInput("");
+      setShowEmojiPicker(false);
+      setShowAttachMenu(false);
+      void sendText(text);
+    };
+
+    const handleStarter = (starter: string) => {
+      if (sending) return;
+      void sendText(starter);
+    };
+
+    const toggleEmojiPicker = () => {
+      if (EASE_LAYOUT) LayoutAnimation.configureNext(EASE_LAYOUT);
+      setShowAttachMenu(false);
+      setShowEmojiPicker((v) => !v);
+    };
+
+    const toggleAttachMenu = () => {
+      if (EASE_LAYOUT) LayoutAnimation.configureNext(EASE_LAYOUT);
+      setShowEmojiPicker(false);
+      setShowAttachMenu((v) => !v);
+    };
+
+    // Reflect-only POST_NOTIFICATIONS check on Android 13+.
+    const [notifGranted, setNotifGranted] = useState(
+      !(Platform.OS === "android" && Platform.Version >= 33)
+    );
+    useEffect(() => {
+      if (!(Platform.OS === "android" && Platform.Version >= 33)) return;
+      const check = () => {
+        PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS)
+          .then(setNotifGranted)
+          .catch(() => {});
+      };
+      check();
+      const sub = AppState.addEventListener("change", (state) => {
+        if (state === "active") check();
+      });
+      return () => sub.remove();
+    }, []);
+    const handleBellPress = () => {
+      props.onNotificationBellPress?.();
+    };
+
+    if (!ready) {
+      return (
+        <View style={[styles.container, styles.center, { backgroundColor: t.containerBg }]}>
+          <ActivityIndicator color={accent} />
         </View>
-        <View style={{ flexShrink: 1, flex: 1 }}>
-          <Text style={[styles.headerTitle, { color: t.headerText }]} numberOfLines={1}>
-            {theme?.name || "Chatty Assistant"}
-          </Text>
-          <View style={styles.headerStatusRow}>
-            <PulsingDot color="#22c55e" />
-            <Text style={[styles.headerStatus, { color: withAlpha(t.headerText, 0.7) }]}>
-              Online · replies instantly
+      );
+    }
+
+    const hasEmptyStreamingPlaceholder =
+      sending &&
+      messages.length > 0 &&
+      messages[messages.length - 1].role === "assistant" &&
+      messages[messages.length - 1].text.length === 0;
+    const visibleMessages = hasEmptyStreamingPlaceholder
+      ? messages.slice(0, messages.length - 1)
+      : messages;
+    const showTypingIndicator =
+      sending &&
+      (visibleMessages.length === 0 || visibleMessages[visibleMessages.length - 1].role === "user");
+
+    return (
+      <KeyboardAvoidingView
+        style={[styles.container, { backgroundColor: t.containerBg }]}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        keyboardVerticalOffset={Platform.OS === "ios" ? 80 : 0}
+      >
+        <View style={[styles.header, { backgroundColor: t.headerBg }]}>
+          <View style={[styles.headerAvatar, { backgroundColor: withAlpha(t.headerText, 0.08) }]}>
+            {theme?.logo_url ? (
+              <Image source={{ uri: theme.logo_url }} style={styles.headerAvatarImage} />
+            ) : (
+              <Text style={{ fontSize: 20 }}>{avatarGlyph(theme?.avatar_icon)}</Text>
+            )}
+          </View>
+          <View style={{ flexShrink: 1, flex: 1 }}>
+            <Text style={[styles.headerTitle, { color: t.headerText }]} numberOfLines={1}>
+              {theme?.name || "Chatty Assistant"}
             </Text>
-          </View>
-        </View>
-        <View style={styles.headerActions}>
-          {props.enableNotificationBell !== false && notifGranted ? (
-            <TouchableOpacity style={styles.headerActionButton} onPress={handleBellPress}>
-              <Text style={{ fontSize: 16 }}>🔔</Text>
-            </TouchableOpacity>
-          ) : null}
-          <TouchableOpacity style={styles.headerActionButton} onPress={() => void clearChat()}>
-            <Text style={{ fontSize: 16 }}>↺</Text>
-          </TouchableOpacity>
-          {props.onClose ? (
-            <TouchableOpacity style={styles.headerActionButton} onPress={props.onClose}>
-              <Text style={{ fontSize: 16 }}>✕</Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>
-      </View>
-
-      <FlatList
-        ref={listRef}
-        data={messages}
-        keyExtractor={(m) => m.id}
-        contentContainerStyle={styles.messageList}
-        renderItem={({ item }) => (
-          <Bubble message={item} t={t} avatarIcon={theme?.avatar_icon} avatarUrl={theme?.avatar_url} showSenderTag={theme?.show_sender_tag} />
-        )}
-        ListFooterComponent={sending ? <TypingIndicator t={t} avatarIcon={theme?.avatar_icon} avatarUrl={theme?.avatar_url} /> : null}
-      />
-
-      {theme?.conversation_starters && theme.conversation_starters.length > 0 && messages.length <= 1 && (
-        <View style={styles.starters}>
-          {theme.conversation_starters.map((s, i) => (
-            <TouchableOpacity
-              key={i}
-              style={[styles.starterChip, { borderColor: withAlpha(accent, 0.35) }]}
-              onPress={() => handleStarter(s)}
-            >
-              <Text style={[styles.starterText, { color: accent }]} numberOfLines={2}>
-                {s}
+            <View style={styles.headerStatusRow}>
+              <PulsingDot color="#22c55e" />
+              <Text style={[styles.headerStatus, { color: withAlpha(t.headerText, 0.7) }]}>
+                Online · replies instantly
               </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-      )}
-
-      {aiPaused && (
-        <View style={styles.banner}>
-          <Text style={styles.bannerText}>A human agent has taken over this conversation.</Text>
-        </View>
-      )}
-      {error && (
-        <View style={[styles.banner, styles.errorBanner]}>
-          <Text style={styles.bannerText}>{error}</Text>
-        </View>
-      )}
-
-      {/* Bordered rounded-16 bar with the input on top and an icon row
-          (emoji + attach + mic + send) below, matching .chat-input-bar on web. */}
-      <View style={[styles.composer, { borderColor: withAlpha(t.headerText, 0.12) }]}>
-        {showEmojiPicker && <ChattyEmojiPicker onPick={(emoji) => setInput((v) => v + emoji)} />}
-        {showAttachMenu && (
-          <View style={styles.attachMenu}>
-            <AttachMenuOption
-              glyph="📷"
-              label="Camera"
-              onPress={() => {
-                setShowAttachMenu(false);
-                (props.onCameraPress || props.onAttachPress || (() => {}))();
-              }}
-            />
-            <AttachMenuOption
-              glyph="🖼️"
-              label="Photo Library"
-              onPress={() => {
-                setShowAttachMenu(false);
-                (props.onPhotoLibraryPress || props.onAttachPress || (() => {}))();
-              }}
-            />
-            <AttachMenuOption
-              glyph="📄"
-              label="Documents"
-              onPress={() => {
-                setShowAttachMenu(false);
-                (props.onDocumentPress || props.onAttachPress || (() => {}))();
-              }}
-            />
-            <AttachMenuOption
-              glyph="📍"
-              label="Location"
-              onPress={() => {
-                setShowAttachMenu(false);
-                (props.onShareLocationPress || props.onAttachPress || (() => {}))();
-              }}
-            />
+            </View>
           </View>
-        )}
-
-        <TextInput
-          style={[styles.input, { color: t.botBubbleText }]}
-          value={input}
-          onChangeText={setInput}
-          placeholder="Type a message…"
-          placeholderTextColor="#9ca3af"
-          multiline
-          onSubmitEditing={handleSend}
-        />
-        <View style={styles.composerIconRow}>
-          <View style={styles.composerIconGroup}>
-            <TouchableOpacity style={styles.iconButton} onPress={toggleEmojiPicker}>
-              <Text style={styles.iconButtonText}>🙂</Text>
+          <View style={styles.headerActions}>
+            {props.enableNotificationBell !== false && notifGranted ? (
+              <TouchableOpacity style={styles.headerActionButton} onPress={handleBellPress}>
+                <Text style={{ fontSize: 16 }}>🔔</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              style={styles.headerActionButton}
+              onPress={() => {
+                notifiedIdsRef.current.clear();
+                void clearChat();
+              }}
+            >
+              <Text style={{ fontSize: 16 }}>↺</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.iconButton} onPress={toggleAttachMenu}>
-              <Text style={styles.iconButtonText}>📎</Text>
-            </TouchableOpacity>
-            {props.onMicPress ? (
-              <TouchableOpacity style={styles.iconButton} onPress={() => props.onMicPress?.()}>
-                <Text style={styles.iconButtonText}>🎤</Text>
+            {props.onClose ? (
+              <TouchableOpacity style={styles.headerActionButton} onPress={props.onClose}>
+                <Text style={{ fontSize: 16 }}>✕</Text>
               </TouchableOpacity>
             ) : null}
           </View>
-          <SendButton
-            style={theme?.send_button_style}
-            accent={accent}
-            textColor={t.userBubbleText}
-            enabled={!!input.trim() && !sending}
-            onPress={handleSend}
-          />
         </View>
-        {!theme?.hide_branding ? (
-          <TouchableOpacity onPress={() => Linking.openURL("https://chatty.personaliai.com")}>
-            <Text style={[styles.brandingFooter, { color: withAlpha(t.containerBg === "#ffffff" ? "#111827" : t.botBubbleText, 0.4) }]}>
-              Powered by <Text style={{ fontWeight: "700" }}>Chatty</Text>
-            </Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
-    </KeyboardAvoidingView>
-  );
-}
+
+        <FlatList
+          ref={listRef}
+          data={visibleMessages}
+          keyExtractor={(m) => m.id}
+          contentContainerStyle={styles.messageList}
+          renderItem={({ item }) => (
+            <Bubble
+              message={item}
+              t={t}
+              avatarIcon={theme?.avatar_icon}
+              avatarUrl={theme?.avatar_url}
+              showSenderTag={theme?.show_sender_tag}
+              onCopyCode={props.onCopyCode}
+            />
+          )}
+          ListFooterComponent={
+            showTypingIndicator ? (
+              <TypingIndicator t={t} avatarIcon={theme?.avatar_icon} avatarUrl={theme?.avatar_url} />
+            ) : null
+          }
+        />
+
+        {theme?.conversation_starters && theme.conversation_starters.length > 0 && messages.length <= 1 && (
+          <View style={styles.starters}>
+            {theme.conversation_starters.map((s, i) => (
+              <TouchableOpacity
+                key={i}
+                style={[styles.starterChip, { borderColor: withAlpha(accent, 0.35) }]}
+                onPress={() => handleStarter(s)}
+              >
+                <Text style={[styles.starterText, { color: accent }]} numberOfLines={2}>
+                  {s}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+
+        {aiPaused && (
+          <View style={styles.banner}>
+            <Text style={styles.bannerText}>A human agent has taken over this conversation.</Text>
+          </View>
+        )}
+        {error && (
+          <View style={[styles.banner, styles.errorBanner]}>
+            <Text style={styles.bannerText}>{error}</Text>
+          </View>
+        )}
+
+        {/* Bordered rounded-16 bar with the input on top and an icon row
+            (emoji + attach + mic + send) below, matching .chat-input-bar on web. */}
+        <View
+          style={[
+            styles.composer,
+            { backgroundColor: inputBarBg, borderColor: withAlpha(t.headerText, 0.12) },
+          ]}
+        >
+          {showEmojiPicker && <ChattyEmojiPicker onPick={(emoji) => setInput((v) => v + emoji)} />}
+          {showAttachMenu && (
+            <View style={styles.attachMenu}>
+              <AttachMenuOption
+                glyph="📷"
+                label="Camera"
+                onPress={() => {
+                  setShowAttachMenu(false);
+                  (props.onCameraPress || props.onAttachPress)?.(helpers);
+                }}
+              />
+              <AttachMenuOption
+                glyph="🖼️"
+                label="Photo Library"
+                onPress={() => {
+                  setShowAttachMenu(false);
+                  (props.onPhotoLibraryPress || props.onAttachPress)?.(helpers);
+                }}
+              />
+              <AttachMenuOption
+                glyph="📄"
+                label="Documents"
+                onPress={() => {
+                  setShowAttachMenu(false);
+                  (props.onDocumentPress || props.onAttachPress)?.(helpers);
+                }}
+              />
+              <AttachMenuOption
+                glyph="📍"
+                label="Location"
+                onPress={() => {
+                  setShowAttachMenu(false);
+                  (props.onShareLocationPress || props.onAttachPress)?.(helpers);
+                }}
+              />
+            </View>
+          )}
+
+          <TextInput
+            style={[styles.input, { color: inputBarText }]}
+            value={input}
+            onChangeText={setInput}
+            placeholder="Type a message…"
+            placeholderTextColor="#9ca3af"
+            multiline
+            onSubmitEditing={handleSend}
+          />
+          <View style={styles.composerIconRow}>
+            <View style={styles.composerIconGroup}>
+              <TouchableOpacity style={styles.iconButton} onPress={toggleEmojiPicker}>
+                <Text style={[styles.iconButtonText, inputBarIconTint ? { color: inputBarIconTint } : null]}>
+                  🙂
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.iconButton} onPress={toggleAttachMenu}>
+                <Text style={[styles.iconButtonText, inputBarIconTint ? { color: inputBarIconTint } : null]}>
+                  📎
+                </Text>
+              </TouchableOpacity>
+              {props.onMicPress ? (
+                <TouchableOpacity style={styles.iconButton} onPress={() => props.onMicPress?.(helpers)}>
+                  <Text style={[styles.iconButtonText, inputBarIconTint ? { color: inputBarIconTint } : null]}>
+                    🎤
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            <SendButton
+              style={theme?.send_button_style}
+              accent={sendBtnBg}
+              textColor={sendBtnText}
+              enabled={!!input.trim() && !sending}
+              onPress={handleSend}
+            />
+          </View>
+          {!theme?.hide_branding ? (
+            <TouchableOpacity onPress={() => Linking.openURL("https://chatty.personaliai.com")}>
+              <Text
+                style={[
+                  styles.brandingFooter,
+                  { color: withAlpha(t.containerBg === "#ffffff" ? "#111827" : t.botBubbleText, 0.4) },
+                ]}
+              >
+                Powered by <Text style={{ fontWeight: "700" }}>Chatty</Text>
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      </KeyboardAvoidingView>
+    );
+  }
+);
 
 /** Applies an alpha to a "#rrggbb" hex color; passes rgba()/other formats through unchanged. */
 function withAlpha(hex: string, alpha: number): string {
@@ -382,6 +494,7 @@ function withAlpha(hex: string, alpha: number): string {
 function PulsingDot({ color }: { color: string }) {
   const opacity = useRef(new Animated.Value(1)).current;
   useEffect(() => {
+    if (!Animated.loop || !Animated.sequence) return;
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(opacity, { toValue: 0.5, duration: 1000, useNativeDriver: true }),
@@ -416,12 +529,24 @@ function BotAvatar({ t, avatarIcon, avatarUrl }: { t: ChattyDesignTokens; avatar
 }
 
 function SendButton({
-  style, accent, textColor, enabled, onPress,
-}: { style?: string | null; accent: string; textColor: string; enabled: boolean; onPress: () => void }) {
+  style,
+  accent,
+  textColor,
+  enabled,
+  onPress,
+}: {
+  style?: string | null;
+  accent: string;
+  textColor: string;
+  enabled: boolean;
+  onPress: () => void;
+}) {
   const shapeStyle =
-    style === "square" ? styles.sendButtonSquare :
-    style === "label" ? styles.sendButtonLabel :
-    styles.sendButtonRound;
+    style === "square"
+      ? styles.sendButtonSquare
+      : style === "label"
+        ? styles.sendButtonLabel
+        : styles.sendButtonRound;
   return (
     <TouchableOpacity
       style={[shapeStyle, { backgroundColor: accent, opacity: enabled ? 1 : 0.5 }]}
@@ -441,8 +566,20 @@ function SendButton({
 }
 
 function Bubble({
-  message, t, avatarIcon, avatarUrl, showSenderTag,
-}: { message: ChattyMessage; t: ChattyDesignTokens; avatarIcon?: string | null; avatarUrl?: string | null; showSenderTag?: boolean }) {
+  message,
+  t,
+  avatarIcon,
+  avatarUrl,
+  showSenderTag,
+  onCopyCode,
+}: {
+  message: ChattyMessage;
+  t: ChattyDesignTokens;
+  avatarIcon?: string | null;
+  avatarUrl?: string | null;
+  showSenderTag?: boolean;
+  onCopyCode?: (code: string) => void;
+}) {
   const isUser = message.role === "user";
   const radius = isUser ? t.userBubbleRadius : t.botBubbleRadius;
   return (
@@ -469,7 +606,13 @@ function Bubble({
               isUser ? (
                 <Text style={[styles.bubbleTextUser, { color: t.userBubbleText }]}>{message.text}</Text>
               ) : (
-                <ChattyMarkdown text={message.text} color={t.botBubbleText} fontSize={13} style={styles.bubbleTextAssistant} />
+                <ChattyMarkdown
+                  text={message.text}
+                  color={t.botBubbleText}
+                  fontSize={13}
+                  style={styles.bubbleTextAssistant}
+                  onCopyCode={onCopyCode}
+                />
               )
             ) : null}
           </View>
@@ -480,8 +623,14 @@ function Bubble({
 }
 
 function TypingIndicator({
-  t, avatarIcon, avatarUrl,
-}: { t: ChattyDesignTokens; avatarIcon?: string | null; avatarUrl?: string | null }) {
+  t,
+  avatarIcon,
+  avatarUrl,
+}: {
+  t: ChattyDesignTokens;
+  avatarIcon?: string | null;
+  avatarUrl?: string | null;
+}) {
   return (
     <View style={[styles.bubbleRow, styles.bubbleRowAssistant]}>
       <View style={styles.bubbleGroup}>

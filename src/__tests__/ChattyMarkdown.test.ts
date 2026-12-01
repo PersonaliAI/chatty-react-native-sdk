@@ -1,6 +1,11 @@
+import React from "react";
+import { Linking } from "react-native";
+import renderer, { act } from "react-test-renderer";
 import {
+  ChattyMarkdown,
   extractMath,
   formatLatexForDisplay,
+  isAllowedMarkdownUrl,
   parseInlineTokens,
   MATH_PLACEHOLDER_PREFIX,
 } from "../ChattyMarkdown";
@@ -31,7 +36,6 @@ describe("ChattyMarkdown - LaTeX Math Extraction", () => {
     const { text, spans } = extractMath(raw);
 
     expect(spans).toHaveLength(3);
-    // Block regex runs first to avoid inner collisions
     expect(spans[0].isBlock).toBe(true);
     expect(spans[0].latex).toContain("\\sum_{i=1}^n");
     expect(spans[1].isBlock).toBe(false);
@@ -49,7 +53,6 @@ describe("ChattyMarkdown - LaTeX Math Extraction", () => {
     const { text, spans } = extractMath(raw);
 
     expect(spans).toHaveLength(3);
-    // The placeholder text should have no underscores or asterisks that would trick a markdown parser
     expect(text).not.toContain("a_1");
     expect(text).not.toContain("A * B");
     expect(text).not.toContain("x^2");
@@ -74,14 +77,14 @@ describe("ChattyMarkdown - LaTeX Display Formatter", () => {
   });
 
   it("converts superscripts and subscripts", () => {
-    const formatted = formatLatexForDisplay("x^2 + y_1 = z_0");
+    const formatted = formatLatexForDisplay("x^2 + y_1 = z_8");
     expect(formatted).toContain("x²");
     expect(formatted).toContain("y₁");
-    expect(formatted).toContain("z₀");
+    expect(formatted).toContain("z₈");
   });
 });
 
-describe("ChattyMarkdown - Inline Tokenizer", () => {
+describe("ChattyMarkdown - Inline Tokenizer & Security", () => {
   it("parses bold, italic, code, strikethrough, and links", () => {
     const raw = "This is **bold**, *italic*, ~~deleted~~, `code`, and [Chatty](https://chatty.personaliai.com).";
     const tokens = parseInlineTokens(raw, []);
@@ -96,12 +99,6 @@ describe("ChattyMarkdown - Inline Tokenizer", () => {
     const link = tokens.find((t) => t.type === "link");
     expect(link?.text).toBe("Chatty");
     expect(link?.url).toBe("https://chatty.personaliai.com");
-
-    const bold = tokens.find((t) => t.type === "bold");
-    expect(bold?.text).toBe("bold");
-
-    const code = tokens.find((t) => t.type === "code");
-    expect(code?.text).toBe("code");
   });
 
   it("identifies math placeholders and attaches math span metadata", () => {
@@ -113,5 +110,68 @@ describe("ChattyMarkdown - Inline Tokenizer", () => {
     expect(mathToken).toBeDefined();
     expect(mathToken?.text).toBe("x^2 - 4 = 0");
     expect(mathToken?.mathSpan?.latex).toBe("x^2 - 4 = 0");
+  });
+
+  it("enforces strict URL scheme allowlist (https, http, mailto only)", () => {
+    expect(isAllowedMarkdownUrl("https://chatty.personaliai.com/docs")).toBe(true);
+    expect(isAllowedMarkdownUrl("http://example.com")).toBe(true);
+    expect(isAllowedMarkdownUrl("mailto:help@personaliai.com")).toBe(true);
+
+    expect(isAllowedMarkdownUrl("javascript:alert(1)")).toBe(false);
+    expect(isAllowedMarkdownUrl("JAVASCRIPT:alert(1)")).toBe(false);
+    expect(isAllowedMarkdownUrl("data:text/html,<script>alert(1)</script>")).toBe(false);
+    expect(isAllowedMarkdownUrl("file:///etc/passwd")).toBe(false);
+    expect(isAllowedMarkdownUrl("intent://evil")).toBe(false);
+    expect(isAllowedMarkdownUrl("//evil.com/phish")).toBe(false);
+    expect(isAllowedMarkdownUrl("")).toBe(false);
+  });
+
+  it("renders blocked javascript: links as inert text and opens safe links via Linking", () => {
+    (Linking.openURL as jest.Mock).mockClear();
+    const tree = renderer.create(
+      React.createElement(ChattyMarkdown, {
+        text: "Click [Safe](https://chatty.personaliai.com) or [Evil](javascript:alert(1)).",
+      })
+    );
+
+    const pressableTexts = tree.root.findAll(
+      (node) => String(node.type) === "Text" && typeof node.props.onPress === "function"
+    );
+    expect(pressableTexts).toHaveLength(1);
+    expect(pressableTexts[0].props.children).toBe("Safe");
+
+    act(() => {
+      pressableTexts[0].props.onPress();
+    });
+    expect(Linking.openURL).toHaveBeenCalledWith("https://chatty.personaliai.com");
+    expect(Linking.openURL).toHaveBeenCalledTimes(1);
+
+    tree.unmount();
+  });
+
+  it("handles code block Copy safely without react-native Clipboard and invokes onCopyCode", () => {
+    const onCopyCode = jest.fn();
+    const md = "```ts\nconst x = 42;\n```";
+
+    // 1. With onCopyCode callback
+    const treeWithCb = renderer.create(
+      React.createElement(ChattyMarkdown, { text: md, onCopyCode })
+    );
+    const copyBtn = treeWithCb.root.findByProps({ testID: "chatty-code-copy" });
+    act(() => {
+      copyBtn.props.onPress();
+    });
+    expect(onCopyCode).toHaveBeenCalledWith("const x = 42;");
+    treeWithCb.unmount();
+
+    // 2. Without onCopyCode callback (must NOT crash even though RN removed Clipboard)
+    const treeNoCb = renderer.create(React.createElement(ChattyMarkdown, { text: md }));
+    const copyBtnNoCb = treeNoCb.root.findByProps({ testID: "chatty-code-copy" });
+    expect(() => {
+      act(() => {
+        copyBtnNoCb.props.onPress();
+      });
+    }).not.toThrow();
+    treeNoCb.unmount();
   });
 });

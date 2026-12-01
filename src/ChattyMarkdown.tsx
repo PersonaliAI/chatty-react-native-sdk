@@ -7,7 +7,6 @@ import {
   ScrollView,
   Linking,
   Platform,
-  Clipboard,
 } from "react-native";
 
 export interface ChattyMathSpan {
@@ -19,6 +18,30 @@ export const MATH_PLACEHOLDER_PREFIX = "ChattyMathSpanZ";
 const BLOCK_MATH_REGEX = /\$\$([\s\S]+?)\$\$/g;
 const INLINE_MATH_REGEX = /(?<!\$)\$(?!\$)([^$\n]+?)(?<!\$)\$(?!\$)/g;
 const MATH_PLACEHOLDER_REGEX = new RegExp(`${MATH_PLACEHOLDER_PREFIX}(\\d+)Z`);
+
+const ALLOWED_LINK_SCHEMES = new Set(["https:", "http:", "mailto:"]);
+
+/**
+ * Validates that a markdown link URL uses an explicitly allowlisted scheme
+ * (`https:`, `http:`, `mailto:`). Rejects `javascript:`, `data:`, `file:`,
+ * `intent:`, `vbscript:`, protocol-relative URLs, and malformed strings.
+ */
+export function isAllowedMarkdownUrl(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("//")) return false;
+  // Strip ASCII control characters & whitespace check before extracting scheme
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  const match = /^([a-zA-Z][a-zA-Z0-9+.-]*:)(.+)$/.exec(trimmed);
+  if (!match) return false;
+  const scheme = match[1].toLowerCase();
+  if (!ALLOWED_LINK_SCHEMES.has(scheme)) return false;
+  if (scheme === "https:" || scheme === "http:") {
+    return /^https?:\/\/[^/\s]+/i.test(trimmed);
+  }
+  // mailto: requires a non-empty recipient after the colon
+  return match[2].trim().length > 0;
+}
 
 /**
  * Extracts LaTeX math expressions ($inline$ and $$block$$) and replaces them
@@ -124,7 +147,7 @@ export function formatLatexForDisplay(latex: string): string {
   // Subscripts with braces: x_{1} -> x₁
   const subMap: Record<string, string> = {
     "0": "₀", "1": "₁", "2": "₂", "3": "₃", "4": "₄",
-    "5": "₅", "6": "₆", "7": "₇", "8": "⁸", "9": "₉",
+    "5": "₅", "6": "₆", "7": "₇", "8": "₈", "9": "₉",
     "+": "₊", "-": "₋", "=": "₌", "a": "ₐ", "e": "ₑ",
     "o": "ₒ", "x": "ₓ", "i": "ᵢ", "j": "ⱼ",
   };
@@ -252,18 +275,42 @@ export function parseInlineTokens(raw: string, mathSpans: ChattyMathSpan[]): Inl
   return tokens;
 }
 
+function safeCopyToClipboard(code: string, onCopyCode?: (code: string) => void): void {
+  if (onCopyCode) {
+    try {
+      onCopyCode(code);
+    } catch {
+      // never crash the markdown view if consumer callback throws
+    }
+    return;
+  }
+  try {
+    const webClipboard = (globalThis as {
+      navigator?: { clipboard?: { writeText?: (text: string) => Promise<void> } };
+    }).navigator?.clipboard;
+    if (webClipboard && typeof webClipboard.writeText === "function") {
+      void Promise.resolve(webClipboard.writeText(code)).catch(() => {});
+    }
+  } catch {
+    // React Native 0.72+ removed core Clipboard; host apps can wire expo-clipboard
+    // or @react-native-clipboard/clipboard via the `onCopyCode` prop.
+  }
+}
+
 function InlineMarkdownRow({
   text,
   mathSpans,
   color,
   fontSize,
   baseStyle,
+  onLinkPress,
 }: {
   text: string;
   mathSpans: ChattyMathSpan[];
   color: string;
   fontSize: number;
   baseStyle?: any;
+  onLinkPress?: (url: string) => void;
 }) {
   const tokens = useMemo(() => parseInlineTokens(text, mathSpans), [text, mathSpans]);
 
@@ -302,18 +349,28 @@ function InlineMarkdownRow({
                 {` ${token.text} `}
               </Text>
             );
-          case "link":
+          case "link": {
+            const safeUrl = token.url && isAllowedMarkdownUrl(token.url) ? token.url.trim() : null;
+            if (!safeUrl) {
+              // Blocked scheme (e.g. javascript:, file:, data:): render as inert text.
+              return <Text key={i}>{token.text}</Text>;
+            }
             return (
               <Text
                 key={i}
                 style={{ color: "#2563EB", textDecorationLine: "underline" }}
                 onPress={() => {
-                  if (token.url) Linking.openURL(token.url).catch(() => {});
+                  if (onLinkPress) {
+                    onLinkPress(safeUrl);
+                  } else {
+                    Linking.openURL(safeUrl).catch(() => {});
+                  }
                 }}
               >
                 {token.text}
               </Text>
             );
+          }
           case "math":
             return token.mathSpan ? (
               <ChattyLatexView
@@ -339,6 +396,12 @@ export interface ChattyMarkdownProps {
   color?: string;
   fontSize?: number;
   style?: any;
+  /** Optional handler invoked when the user taps Copy on a fenced code block
+   * (e.g. wire to `expo-clipboard` or `@react-native-clipboard/clipboard`). */
+  onCopyCode?: (code: string) => void;
+  /** Optional handler invoked when the user taps a link with an allowlisted scheme
+   * (`https:`, `http:`, `mailto:`). Defaults to `Linking.openURL`. */
+  onLinkPress?: (url: string) => void;
 }
 
 export function ChattyMarkdown({
@@ -346,6 +409,8 @@ export function ChattyMarkdown({
   color = "#111827",
   fontSize = 13,
   style,
+  onCopyCode,
+  onLinkPress,
 }: ChattyMarkdownProps) {
   const { text: processedText, spans: mathSpans } = useMemo(() => extractMath(text), [text]);
 
@@ -433,14 +498,21 @@ export function ChattyMarkdown({
               .slice(1, -1)
               .split("|")
               .map((c) => c.trim());
-          const headers = splitRow(trimmed);
+          const rawHeaders = splitRow(trimmed);
           i += 2; // skip header and separator
-          const rows: string[][] = [];
+          const rawRows: string[][] = [];
           while (i < rawLines.length && rawLines[i].trim().startsWith("|") && rawLines[i].trim().endsWith("|")) {
-            rows.push(splitRow(rawLines[i].trim()));
+            rawRows.push(splitRow(rawLines[i].trim()));
             i++;
           }
-          result.push({ type: "table", headers, rows });
+          const maxCols = Math.max(rawHeaders.length, ...rawRows.map((r) => r.length));
+          const pad = (cells: string[]) =>
+            cells.length >= maxCols ? cells : [...cells, ...Array(maxCols - cells.length).fill("")];
+          result.push({
+            type: "table",
+            headers: pad(rawHeaders),
+            rows: rawRows.map(pad),
+          });
           continue;
         }
       }
@@ -498,10 +570,10 @@ export function ChattyMarkdown({
               block.level === 1
                 ? 1.4
                 : block.level === 2
-                ? 1.3
-                : block.level === 3
-                ? 1.15
-                : 1.05;
+                  ? 1.3
+                  : block.level === 3
+                    ? 1.15
+                    : 1.05;
             return (
               <View key={idx} style={styles.blockSpacing}>
                 <InlineMarkdownRow
@@ -510,6 +582,7 @@ export function ChattyMarkdown({
                   color={color}
                   fontSize={fontSize * scale}
                   baseStyle={{ fontWeight: "bold" }}
+                  onLinkPress={onLinkPress}
                 />
               </View>
             );
@@ -520,7 +593,8 @@ export function ChattyMarkdown({
                 <View style={styles.codeHeader}>
                   <Text style={styles.codeLang}>{block.lang || "code"}</Text>
                   <TouchableOpacity
-                    onPress={() => Clipboard.setString(block.code)}
+                    testID="chatty-code-copy"
+                    onPress={() => safeCopyToClipboard(block.code, onCopyCode)}
                     hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                   >
                     <Text style={styles.copyText}>Copy</Text>
@@ -553,6 +627,7 @@ export function ChattyMarkdown({
                             color={color}
                             fontSize={fontSize * 0.95}
                             baseStyle={{ fontWeight: "bold" }}
+                            onLinkPress={onLinkPress}
                           />
                         </View>
                       ))}
@@ -566,6 +641,7 @@ export function ChattyMarkdown({
                               mathSpans={mathSpans}
                               color={color}
                               fontSize={fontSize * 0.95}
+                              onLinkPress={onLinkPress}
                             />
                           </View>
                         ))}
@@ -586,6 +662,7 @@ export function ChattyMarkdown({
                     color={color}
                     fontSize={fontSize}
                     baseStyle={{ opacity: 0.85 }}
+                    onLinkPress={onLinkPress}
                   />
                 ))}
               </View>
@@ -604,6 +681,7 @@ export function ChattyMarkdown({
                           mathSpans={mathSpans}
                           color={color}
                           fontSize={fontSize}
+                          onLinkPress={onLinkPress}
                         />
                       </View>
                     </View>
@@ -621,6 +699,7 @@ export function ChattyMarkdown({
                   mathSpans={mathSpans}
                   color={color}
                   fontSize={fontSize}
+                  onLinkPress={onLinkPress}
                 />
               </View>
             );

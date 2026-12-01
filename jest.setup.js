@@ -15,7 +15,9 @@ jest.mock("react-native-webview", () => {
 jest.mock("react-native", () => {
   const React = require("react");
   const Component = (name) => {
-    const comp = (props) => React.createElement(name, props, props.children);
+    const comp = React.forwardRef((props, ref) =>
+      React.createElement(name, { ...props, ref }, props.children)
+    );
     comp.displayName = name;
     return comp;
   };
@@ -26,6 +28,8 @@ jest.mock("react-native", () => {
       absoluteFill: {},
     },
     View: Component("View"),
+    SafeAreaView: Component("SafeAreaView"),
+    Modal: Component("Modal"),
     Text: Component("Text"),
     TouchableOpacity: Component("TouchableOpacity"),
     ScrollView: Component("ScrollView"),
@@ -35,15 +39,21 @@ jest.mock("react-native", () => {
     FlatList: Component("FlatList"),
     KeyboardAvoidingView: Component("KeyboardAvoidingView"),
     Animated: {
+      View: Component("Animated.View"),
       Value: jest.fn().mockImplementation(() => ({
         setValue: jest.fn(),
         interpolate: jest.fn(),
       })),
-      timing: jest.fn().mockReturnValue({ start: jest.fn() }),
-      spring: jest.fn().mockReturnValue({ start: jest.fn() }),
+      timing: jest.fn().mockReturnValue({ start: jest.fn(), stop: jest.fn() }),
+      spring: jest.fn().mockReturnValue({ start: jest.fn(), stop: jest.fn() }),
+      sequence: jest.fn().mockReturnValue({ start: jest.fn(), stop: jest.fn() }),
+      loop: jest.fn().mockReturnValue({ start: jest.fn(), stop: jest.fn() }),
     },
     LayoutAnimation: {
+      create: jest.fn().mockReturnValue({}),
       configureNext: jest.fn(),
+      Types: { easeInEaseOut: "easeInEaseOut" },
+      Properties: { opacity: "opacity" },
       Presets: { easeInEaseOut: {} },
     },
     UIManager: {},
@@ -51,10 +61,8 @@ jest.mock("react-native", () => {
       openURL: jest.fn().mockResolvedValue(true),
       canOpenURL: jest.fn().mockResolvedValue(true),
     },
-    Clipboard: {
-      setString: jest.fn(),
-      getString: jest.fn().mockResolvedValue(""),
-    },
+    // Note: Clipboard was removed from react-native core in RN 0.72+ and is
+    // deliberately NOT mocked here so any accidental import fails immediately.
     PermissionsAndroid: {
       PERMISSIONS: {
         RECORD_AUDIO: "android.permission.RECORD_AUDIO",
@@ -66,6 +74,7 @@ jest.mock("react-native", () => {
       request: jest.fn().mockResolvedValue("granted"),
     },
     AppState: {
+      currentState: "active",
       addEventListener: jest.fn().mockReturnValue({ remove: jest.fn() }),
     },
   };
